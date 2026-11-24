@@ -279,4 +279,29 @@ Test("AssetImport validates, converts and safely publishes editable sources", {
     const Downgraded = Import("material", MaterialSource, MaterialPath, OtherId, MaterialVirtual);
     Assert.equal(Downgraded.status, 0, Downgraded.stderr);
     Assert.deepEqual(Payload(await Fs.readFile(MaterialPath)), Color);
+
+    const PBRMaterial = Path.join(Temp, "pbr.material");
+    await Fs.writeFile(PBRMaterial, [
+        "base-color 0.8 0.6 0.4",
+        "metallic 0.75",
+        "roughness 0.25",
+        "normal-scale 1.5",
+        "occlusion-strength 0.5",
+        "emissive 2 1 0.5",
+        `base-color-texture ${Id}`,
+        `metallic-roughness-texture ${OtherId}`,
+        `normal-texture ${Id}`,
+        `occlusion-texture ${OtherId}`,
+        `emissive-texture ${Id}`,
+        "",
+    ].join("\n"));
+    const PBRImport = Import("material", PBRMaterial, MaterialPath, OtherId, MaterialVirtual);
+    Assert.equal(PBRImport.status, 0, PBRImport.stderr);
+    const PBRPayload = Payload(await Fs.readFile(MaterialPath), 3);
+    Assert.equal(PBRPayload.readUInt32LE(0), 0x1f);
+    Assert.deepEqual(
+        Array.from({ length: 10 }, (_, Index) => PBRPayload.readFloatLE(4 + 4 * Index)),
+        [Math.fround(0.8), Math.fround(0.6), Math.fround(0.4), 0.75, 0.25, 1.5, 0.5, 2, 1, 0.5],
+    );
+    Assert.equal(PBRPayload.length, 44 + 5 * 16);
 });

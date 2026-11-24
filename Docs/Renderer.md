@@ -179,15 +179,15 @@ Pipeline.AddPass(&PassB);
 
 #### `FBasePass`
 
-`FRenderAssetProvider` 将已解码的 CPU 网格与材质转换为 BasePass payload。网格上传位置、白色顶点色、UV、法线和索引。Renderer 创建按更新频率分层的绑定契约：
+`FRenderAssetProvider` 将已解码的 CPU 网格与材质转换为 BasePass payload。网格上传位置、白色顶点色、UV、法线、四分量切线（`FBasePassVertex`, 60 字节）和索引。Renderer 创建按更新频率分层的绑定契约：
 - **Set 0（Per-View/Frame，双帧槽）**：`b0` `FViewUniforms`（192 字节，含 `ViewProjection`、`CameraWorldPosition`、方向光与阴影矩阵/参数）、`t1` `ShadowDepth`、`s2` 硬件比较采样器 `ShadowCompareSampler`。
-- **Set 1（Per-Material）**：`b0` `FMaterialUniforms`（16 字节 `BaseColorFactor`）、`t1` `BaseColorTexture`（无纹理材质共享内置 1×1 白图）、`s2` Trilinear Linear + 受设备能力上限钳制的各向异性采样器（上限 8x）。
-- **Push Constant（Per-Draw）**：`FObjectConstants`（112 字节，`LocalToWorld` 与逆转置法线行及法线标志）。
+- **Set 1（Per-Material）**：`b0` `FMaterialUniforms`（48 字节，`BaseColorFactor` + `PBRFactors` + `EmissiveFactor`）、`t1` `BaseColorTexture`（`R8G8B8A8_SRGB`）、`t2` `MetallicRoughnessTexture`（`R8G8B8A8_UNORM`）、`t3` `NormalTexture`（`R8G8B8A8_UNORM`）、`t4` `OcclusionTexture`（`R8G8B8A8_UNORM`）、`t5` `EmissiveTexture`（`R8G8B8A8_SRGB`）、`s6` Trilinear Linear + 受设备能力上限钳制的各向异性采样器（上限 8x）。缺省贴图槽位回退至内置 1×1 白图（SRGB/Linear）或平法线图 `(128,128,255,255)`。
+- **Push Constant（Per-Draw）**：`FObjectConstants`（112 字节，`LocalToWorld` 与逆转置法线行，其中 `NormalToWorldRows[0].w = bHasNormals`、`NormalToWorldRows[1].w = bHasTangents`）。
 
-首次请求一个纹理 ID 时，provider 在 CPU 线性空间通过 2×2 盒滤波生成完整 Mipmap 链（`floor(log2(max(W, H))) + 1`），写入单个 staging 缓冲并逐 mip 拷贝至 `R8G8B8A8_SRGB` 图像，等待专用 fence 确认完成后创建覆盖全 mip 层级的视图并加入会话缓存。
+首次请求某个 `(AssetId, ETextureUploadSemantic)` 纹理时，provider 按通道语义在 CPU 生成完整 Mipmap 链（`SRGBColor` 线性盒滤波、`LinearData` 直接盒滤波、`LinearNormal` 盒滤波后逐纹素重归一化），写入 staging 缓冲并逐 mip 拷贝上传，等待专用 fence 确认完成后创建覆盖全 mip 层级的视图并加入会话缓存（同一图像被多个线性槽位如 ORM 共享时只上传一次）。
 
-- Preflight 在产生计划前验证唯一 primary camera、`R16G16B16A16_FLOAT` HDR SceneColor、`D32_FLOAT` depth、extent、opaque blend/depth contract、slot0 vertex binding、VB/IB usage/size、R16/R32 index format、Set 0 View/Shadow 绑定、有效持久 Material ID 及匹配的 Set 1 材质 UBO/纹理绑定。
-- 光照使用 mesh v3 的显式顶点法线，线性 Lambert 漫反射直接写入 HDR `SceneColor`，不在线性着色阶段做 LDR 截断。
+- Preflight 在产生计划前验证唯一 primary camera、`R16G16B16A16_FLOAT` HDR SceneColor、`D32_FLOAT` depth、extent、opaque blend/depth contract、slot0 60 字节 vertex binding、VB/IB usage/size、R16/R32 index format、Set 0 View/Shadow 绑定、有效持久 Material ID 及匹配的 Set 1 七槽位材质绑定。
+- 光照使用 mesh v3/v4 的显式顶点法线与切线（`Shading/PBR.lsi` + `Shading/Lighting.lsi`），在线性空间计算能量守恒的 Cook-Torrance GGX 金属度-粗糙度直接光、TBN 法线贴图扰动、受 AO 调制的轻量半球环境填充与 HDR 自发光，直接写入 HDR `SceneColor`，不在线性着色阶段做 LDR 截断。
 - 零可见 mesh 仍是有效计划，BasePass 仍清除 HDR `SceneColor`/depth。
 
 #### `FDirectionalShadowPass`

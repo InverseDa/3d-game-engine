@@ -23,8 +23,14 @@ namespace
 {
 
 constexpr float DefaultMaxMaterialAnisotropy = 8.0f;
+constexpr std::size_t TextureSemanticCount = 3;
 
-const StaticArray<float, 256>& GetSrgbToLinearTable() noexcept
+EPixelFormat FormatForSemantic(const ETextureUploadSemantic Semantic) noexcept
+{
+    return Semantic == ETextureUploadSemantic::SRGBColor ? EPixelFormat::R8G8B8A8_SRGB : EPixelFormat::R8G8B8A8_UNORM;
+}
+
+const StaticArray<float, 256>& GetSRGBToLinearTable() noexcept
 {
     static const StaticArray<float, 256> Table = []() {
         StaticArray<float, 256> Result{};
@@ -38,14 +44,14 @@ const StaticArray<float, 256>& GetSrgbToLinearTable() noexcept
     return Table;
 }
 
-uint8 EncodeLinearToSrgbByte(float Linear) noexcept
+uint8 EncodeLinearToSRGBByte(float Linear) noexcept
 {
     const float Clamped = Math::Clamp(Linear, 0.0f, 1.0f);
-    const float Srgb = Clamped <= 0.0031308f ? (Clamped * 12.92f) : (1.055f * Math::Pow(Clamped, 1.0f / 2.4f) - 0.055f);
-    return static_cast<uint8>(Math::Clamp(Math::Round(Srgb * 255.0f), 0.0f, 255.0f));
+    const float SRGB = Clamped <= 0.0031308f ? (Clamped * 12.92f) : (1.055f * Math::Pow(Clamped, 1.0f / 2.4f) - 0.055f);
+    return static_cast<uint8>(Math::Clamp(Math::Round(SRGB * 255.0f), 0.0f, 255.0f));
 }
 
-uint8 EncodeLinearToUnormByte(float Linear) noexcept
+uint8 EncodeLinearToUNORMByte(float Linear) noexcept
 {
     return static_cast<uint8>(Math::Clamp(Math::Round(Math::Clamp(Linear, 0.0f, 1.0f) * 255.0f), 0.0f, 255.0f));
 }
@@ -65,7 +71,11 @@ UniquePtr<FRHIBuffer> CreateUploadBuffer(FRHIDevice& Device, const char* Name, c
 
 bool ValidateMesh(const FMeshAssetData& Data, const FRenderBounds& Bounds) noexcept
 {
-    if (Data.Positions.IsEmpty() || Data.Positions.Size() > MaxAssetMeshVertices || Data.Indices.IsEmpty() || Data.Indices.Size() > MaxAssetMeshIndices || Data.Indices.Size() % 3 != 0 || !Bounds.IsValid() || (!Data.UVs.IsEmpty() && Data.UVs.Size() != Data.Positions.Size()) || (!Data.Normals.IsEmpty() && Data.Normals.Size() != Data.Positions.Size()))
+    if (Data.Positions.IsEmpty() || Data.Positions.Size() > MaxAssetMeshVertices || Data.Indices.IsEmpty() ||
+        Data.Indices.Size() > MaxAssetMeshIndices || Data.Indices.Size() % 3 != 0 || !Bounds.IsValid() ||
+        (!Data.UVs.IsEmpty() && Data.UVs.Size() != Data.Positions.Size()) ||
+        (!Data.Normals.IsEmpty() && Data.Normals.Size() != Data.Positions.Size()) ||
+        (!Data.Tangents.IsEmpty() && (Data.Normals.IsEmpty() || Data.Tangents.Size() != Data.Positions.Size())))
     {
         return false;
     }
@@ -79,6 +89,13 @@ bool ValidateMesh(const FMeshAssetData& Data, const FRenderBounds& Bounds) noexc
     for (const Math::Vector3f& Normal : Data.Normals)
     {
         if (!IsValidAssetMeshNormal(Normal))
+        {
+            return false;
+        }
+    }
+    for (const Math::Vector4f& Tangent : Data.Tangents)
+    {
+        if (!IsValidAssetMeshTangent(Tangent))
         {
             return false;
         }
@@ -128,9 +145,16 @@ struct FTextureSubmission
     UniquePtr<FRHIFence> Fence;
 };
 
+struct FAcquiredTextureRef
+{
+    FAssetId Id;
+    ETextureUploadSemantic Semantic = ETextureUploadSemantic::SRGBColor;
+};
+
 struct FOwnedRenderMaterial final : FMaterialAsset
 {
-    FAssetId TextureId;
+    FAcquiredTextureRef AcquiredTextures[ShaderBindings::MaterialTextureSlotCount]{};
+    std::size_t AcquiredTextureCount = 0;
     UniquePtr<FRHIBuffer> OwnedUniformBuffer;
     UniquePtr<FRHIBindGroup> Binding;
 };
@@ -138,21 +162,59 @@ struct FOwnedRenderMaterial final : FMaterialAsset
 bool HasMaterialLayout(const FRHIBindGroupLayout& Layout) noexcept
 {
     const auto& Desc = Layout.GetDesc();
-    if (Desc.SetIndex != ShaderBindings::BasePassMaterialSet || Desc.Bindings.Size() != 3)
+    if (Desc.SetIndex != ShaderBindings::BasePassMaterialSet || Desc.Bindings.Size() != 7)
     {
         return false;
     }
     const auto& Uniforms = Desc.Bindings[0];
-    const auto& Image = Desc.Bindings[1];
-    const auto& Sampler = Desc.Bindings[2];
+    const auto& BaseColor = Desc.Bindings[1];
+    const auto& MetallicRoughness = Desc.Bindings[2];
+    const auto& Normal = Desc.Bindings[3];
+    const auto& Occlusion = Desc.Bindings[4];
+    const auto& Emissive = Desc.Bindings[5];
+    const auto& Sampler = Desc.Bindings[6];
     return Uniforms.Binding == ShaderBindings::MaterialUniformsBinding && Uniforms.Type == ERHIBindGroupItemType::UniformBuffer && Uniforms.Count == 1 && Uniforms.StageFlags == EShaderStage::Pixel &&
-        Image.Binding == ShaderBindings::BaseColorTextureBinding && Image.Type == ERHIBindGroupItemType::SampledImage && Image.Count == 1 && Image.StageFlags == EShaderStage::Pixel &&
+        BaseColor.Binding == ShaderBindings::BaseColorTextureBinding && BaseColor.Type == ERHIBindGroupItemType::SampledImage && BaseColor.Count == 1 && BaseColor.StageFlags == EShaderStage::Pixel &&
+        MetallicRoughness.Binding == ShaderBindings::MetallicRoughnessTextureBinding && MetallicRoughness.Type == ERHIBindGroupItemType::SampledImage && MetallicRoughness.Count == 1 && MetallicRoughness.StageFlags == EShaderStage::Pixel &&
+        Normal.Binding == ShaderBindings::NormalTextureBinding && Normal.Type == ERHIBindGroupItemType::SampledImage && Normal.Count == 1 && Normal.StageFlags == EShaderStage::Pixel &&
+        Occlusion.Binding == ShaderBindings::OcclusionTextureBinding && Occlusion.Type == ERHIBindGroupItemType::SampledImage && Occlusion.Count == 1 && Occlusion.StageFlags == EShaderStage::Pixel &&
+        Emissive.Binding == ShaderBindings::EmissiveTextureBinding && Emissive.Type == ERHIBindGroupItemType::SampledImage && Emissive.Count == 1 && Emissive.StageFlags == EShaderStage::Pixel &&
         Sampler.Binding == ShaderBindings::MaterialSamplerBinding && Sampler.Type == ERHIBindGroupItemType::Sampler && Sampler.Count == 1 && Sampler.StageFlags == EShaderStage::Pixel;
+}
+
+bool ValidateMaterialData(const FMaterialAssetData& Data, const FMaterialTextureSet& Textures) noexcept
+{
+    for (const float Component : Data.BaseColor.Values)
+    {
+        if (!Math::IsFinite(Component) || Component < 0.0f)
+        {
+            return false;
+        }
+    }
+    for (const float Component : Data.EmissiveFactor.Values)
+    {
+        if (!Math::IsFinite(Component) || Component < 0.0f)
+        {
+            return false;
+        }
+    }
+    if (!Math::IsFinite(Data.MetallicFactor) || Data.MetallicFactor < 0.0f || Data.MetallicFactor > 1.0f ||
+        !Math::IsFinite(Data.RoughnessFactor) || Data.RoughnessFactor < 0.0f || Data.RoughnessFactor > 1.0f ||
+        !Math::IsFinite(Data.NormalScale) || Data.NormalScale < 0.0f ||
+        !Math::IsFinite(Data.OcclusionStrength) || Data.OcclusionStrength < 0.0f || Data.OcclusionStrength > 1.0f)
+    {
+        return false;
+    }
+    return Data.BaseColorTexture.IsValid() == (Textures.BaseColor != nullptr) &&
+           Data.MetallicRoughnessTexture.IsValid() == (Textures.MetallicRoughness != nullptr) &&
+           Data.NormalTexture.IsValid() == (Textures.Normal != nullptr) &&
+           Data.OcclusionTexture.IsValid() == (Textures.Occlusion != nullptr) &&
+           Data.EmissiveTexture.IsValid() == (Textures.Emissive != nullptr);
 }
 
 } // namespace
 
-bool BuildSrgbMipmapChain(const uint32 Width, const uint32 Height, const Span<const uint8> Level0Pixels, Array<uint8>& OutPackedMips, Array<uint64>& OutMipOffsets) noexcept
+bool BuildTextureMipmapChain(const uint32 Width, const uint32 Height, const Span<const uint8> Level0Pixels, const ETextureUploadSemantic Semantic, Array<uint8>& OutPackedMips, Array<uint64>& OutMipOffsets) noexcept
 {
     OutPackedMips.Clear();
     OutMipOffsets.Clear();
@@ -185,7 +247,7 @@ bool BuildSrgbMipmapChain(const uint32 Width, const uint32 Height, const Span<co
     }
 
     std::memcpy(OutPackedMips.Data(), Level0Pixels.Data(), Level0Pixels.Size());
-    const auto& SrgbToLinear = GetSrgbToLinearTable();
+    const auto& SRGBToLinear = GetSRGBToLinearTable();
     for (uint32 Level = 1; Level < MipLevels; ++Level)
     {
         const uint32 PrevWidth = CalculateMipDimension(Width, Level - 1);
@@ -215,19 +277,67 @@ bool BuildSrgbMipmapChain(const uint32 Width, const uint32 Height, const Span<co
                     for (uint32 SrcX = SrcX0; SrcX < SrcX1; ++SrcX)
                     {
                         const std::size_t SrcOffset = (static_cast<std::size_t>(SrcY) * PrevWidth + SrcX) * 4u;
-                        SumR += SrgbToLinear[Src[SrcOffset + 0]];
-                        SumG += SrgbToLinear[Src[SrcOffset + 1]];
-                        SumB += SrgbToLinear[Src[SrcOffset + 2]];
+                        if (Semantic == ETextureUploadSemantic::SRGBColor)
+                        {
+                            SumR += SRGBToLinear[Src[SrcOffset + 0]];
+                            SumG += SRGBToLinear[Src[SrcOffset + 1]];
+                            SumB += SRGBToLinear[Src[SrcOffset + 2]];
+                        }
+                        else if (Semantic == ETextureUploadSemantic::LinearNormal)
+                        {
+                            SumR += (static_cast<float>(Src[SrcOffset + 0]) / 255.0f) * 2.0f - 1.0f;
+                            SumG += (static_cast<float>(Src[SrcOffset + 1]) / 255.0f) * 2.0f - 1.0f;
+                            SumB += (static_cast<float>(Src[SrcOffset + 2]) / 255.0f) * 2.0f - 1.0f;
+                        }
+                        else
+                        {
+                            SumR += static_cast<float>(Src[SrcOffset + 0]) / 255.0f;
+                            SumG += static_cast<float>(Src[SrcOffset + 1]) / 255.0f;
+                            SumB += static_cast<float>(Src[SrcOffset + 2]) / 255.0f;
+                        }
                         SumA += static_cast<float>(Src[SrcOffset + 3]) / 255.0f;
                         ++Count;
                     }
                 }
                 const float InvCount = 1.0f / static_cast<float>(Count);
                 const std::size_t DstOffset = (static_cast<std::size_t>(DstY) * DstWidth + DstX) * 4u;
-                Dst[DstOffset + 0] = EncodeLinearToSrgbByte(SumR * InvCount);
-                Dst[DstOffset + 1] = EncodeLinearToSrgbByte(SumG * InvCount);
-                Dst[DstOffset + 2] = EncodeLinearToSrgbByte(SumB * InvCount);
-                Dst[DstOffset + 3] = EncodeLinearToUnormByte(SumA * InvCount);
+                if (Semantic == ETextureUploadSemantic::SRGBColor)
+                {
+                    Dst[DstOffset + 0] = EncodeLinearToSRGBByte(SumR * InvCount);
+                    Dst[DstOffset + 1] = EncodeLinearToSRGBByte(SumG * InvCount);
+                    Dst[DstOffset + 2] = EncodeLinearToSRGBByte(SumB * InvCount);
+                    Dst[DstOffset + 3] = EncodeLinearToUNORMByte(SumA * InvCount);
+                }
+                else if (Semantic == ETextureUploadSemantic::LinearNormal)
+                {
+                    float NX = SumR * InvCount;
+                    float NY = SumG * InvCount;
+                    float NZ = SumB * InvCount;
+                    const float Len = Math::Sqrt(NX * NX + NY * NY + NZ * NZ);
+                    if (Math::IsFinite(Len) && Len > 1e-6f)
+                    {
+                        NX /= Len;
+                        NY /= Len;
+                        NZ /= Len;
+                    }
+                    else
+                    {
+                        NX = 0.0f;
+                        NY = 0.0f;
+                        NZ = 1.0f;
+                    }
+                    Dst[DstOffset + 0] = EncodeLinearToUNORMByte(NX * 0.5f + 0.5f);
+                    Dst[DstOffset + 1] = EncodeLinearToUNORMByte(NY * 0.5f + 0.5f);
+                    Dst[DstOffset + 2] = EncodeLinearToUNORMByte(NZ * 0.5f + 0.5f);
+                    Dst[DstOffset + 3] = 255;
+                }
+                else
+                {
+                    Dst[DstOffset + 0] = EncodeLinearToUNORMByte(SumR * InvCount);
+                    Dst[DstOffset + 1] = EncodeLinearToUNORMByte(SumG * InvCount);
+                    Dst[DstOffset + 2] = EncodeLinearToUNORMByte(SumB * InvCount);
+                    Dst[DstOffset + 3] = EncodeLinearToUNORMByte(SumA * InvCount);
+                }
             }
         }
     }
@@ -238,7 +348,7 @@ struct FRenderAssetProvider::FSession
 {
     FSession(FRHIDevice& InDevice, FRHIBindGroupLayout& InLayout) noexcept : Device(InDevice), Layout(InLayout) {}
 
-    ETextureUploadResult Upload(uint32 Width, uint32 Height, Span<const uint8> Pixels, FTextureResources& Out) noexcept
+    ETextureUploadResult Upload(uint32 Width, uint32 Height, Span<const uint8> Pixels, ETextureUploadSemantic Semantic, FTextureResources& Out) noexcept
     {
         if (bDeviceLost)
         {
@@ -246,8 +356,6 @@ struct FRenderAssetProvider::FSession
         }
         if (Pending.Fence)
         {
-            // An earlier wait failed after submission. Once the fence can be
-            // confirmed, discard the failed candidate and allow a retry.
             const auto Completion = Pending.Fence->WaitChecked(0);
             if (Completion == ERHIFenceWaitResult::DeviceLost)
             {
@@ -267,7 +375,7 @@ struct FRenderAssetProvider::FSession
 
         Array<uint8> PackedMips;
         Array<uint64> MipOffsets;
-        if (!BuildSrgbMipmapChain(Width, Height, Pixels, PackedMips, MipOffsets))
+        if (!BuildTextureMipmapChain(Width, Height, Pixels, Semantic, PackedMips, MipOffsets))
         {
             return ETextureUploadResult::CacheAllocationFailed;
         }
@@ -288,14 +396,14 @@ struct FRenderAssetProvider::FSession
         Candidate.Staging->Unmap();
 
         FRHITextureDesc Desc;
-        if (!Desc.Name.TryAssign("AssetBaseColorTexture"))
+        if (!Desc.Name.TryAssign("AssetPBRTexture"))
         {
             return ETextureUploadResult::TextureCreationFailed;
         }
         Desc.Width = Width;
         Desc.Height = Height;
         Desc.MipLevels = MipLevels;
-        Desc.Format = EPixelFormat::R8G8B8A8_SRGB;
+        Desc.Format = FormatForSemantic(Semantic);
         Desc.bIsTransferDestination = true;
         Desc.bIsShaderResource = true;
         Candidate.Image = OwnRHI(Device.CreateTexture(Desc));
@@ -371,6 +479,62 @@ struct FRenderAssetProvider::FSession
         return ETextureUploadResult::Success;
     }
 
+    ETextureUploadResult AcquireFallback(const ETextureUploadSemantic Semantic, FTextureResources*& Out) noexcept
+    {
+        FTextureResources* Slot = nullptr;
+        uint8 Pixel[4] = {255, 255, 255, 255};
+        switch (Semantic)
+        {
+        case ETextureUploadSemantic::SRGBColor:
+            Slot = &DefaultWhiteSRGB;
+            break;
+        case ETextureUploadSemantic::LinearData:
+            Slot = &DefaultWhiteLinear;
+            break;
+        case ETextureUploadSemantic::LinearNormal:
+            Slot = &DefaultFlatNormalLinear;
+            Pixel[0] = 128;
+            Pixel[1] = 128;
+            Pixel[2] = 255;
+            Pixel[3] = 255;
+            break;
+        }
+        if (!Slot->Image)
+        {
+            const auto Result = Upload(1, 1, {Pixel, sizeof(Pixel)}, Semantic, *Slot);
+            if (Result != ETextureUploadResult::Success)
+            {
+                return Result;
+            }
+        }
+        Out = Slot;
+        return ETextureUploadResult::Success;
+    }
+
+    ETextureUploadResult AcquireAuthored(const FAssetId Id, const FCpuTextureAsset& Texture, const ETextureUploadSemantic Semantic, std::size_t& UploadCounter, FTextureResources*& Out) noexcept
+    {
+        auto& Cache = Textures[static_cast<std::size_t>(Semantic)];
+        FTextureResources* Resources = Cache.Find(Id);
+        if (Resources == nullptr)
+        {
+            FTextureResources Candidate;
+            const auto Result = Upload(Texture.Width, Texture.Height, Texture.Pixels.AsSpan(), Semantic, Candidate);
+            if (Result != ETextureUploadResult::Success)
+            {
+                return Result;
+            }
+            ++UploadCounter;
+            if (Cache.TryInsert(Id, std::move(Candidate)) != EHashInsertResult::Inserted)
+            {
+                return ETextureUploadResult::CacheAllocationFailed;
+            }
+            Resources = Cache.Find(Id);
+        }
+        ++Resources->References;
+        Out = Resources;
+        return ETextureUploadResult::Success;
+    }
+
     void FinishPending() noexcept
     {
         if (Pending.Fence && !bDeviceLost)
@@ -390,24 +554,27 @@ struct FRenderAssetProvider::FSession
 
     void RetirePending() noexcept { FTextureSubmission Completed = std::move(Pending); }
 
-    void Release(const FAssetId Id) noexcept
+    void Release(const FAssetId Id, const ETextureUploadSemantic Semantic) noexcept
     {
-        FTextureResources* const Resources = Textures.Find(Id);
+        auto& Cache = Textures[static_cast<std::size_t>(Semantic)];
+        FTextureResources* const Resources = Cache.Find(Id);
         if (Resources == nullptr || Resources->References == 0)
         {
             HandleContractViolation("texture cache reference underflow", __FILE__, __LINE__);
         }
         if (--Resources->References == 0)
         {
-            Textures.Erase(Id);
+            Cache.Erase(Id);
         }
     }
 
     FRHIDevice& Device;
     FRHIBindGroupLayout& Layout;
     UniquePtr<FRHISampler> Sampler;
-    FTextureResources White;
-    HashMap<FAssetId, FTextureResources> Textures;
+    FTextureResources DefaultWhiteSRGB;
+    FTextureResources DefaultWhiteLinear;
+    FTextureResources DefaultFlatNormalLinear;
+    HashMap<FAssetId, FTextureResources> Textures[TextureSemanticCount];
     FTextureSubmission Pending;
     std::size_t Materials = 0;
     bool bDeviceLost = false;
@@ -454,6 +621,10 @@ FRHIBindGroupLayout* CreateBasePassMaterialLayout(FRHIDevice& Device) noexcept
     if (!Desc.Name.TryAssign("BasePassMaterialLayout") ||
         !Desc.Bindings.TryPushBack({ShaderBindings::MaterialUniformsBinding, 1, ERHIBindGroupItemType::UniformBuffer, EShaderStage::Pixel}) ||
         !Desc.Bindings.TryPushBack({ShaderBindings::BaseColorTextureBinding, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel}) ||
+        !Desc.Bindings.TryPushBack({ShaderBindings::MetallicRoughnessTextureBinding, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel}) ||
+        !Desc.Bindings.TryPushBack({ShaderBindings::NormalTextureBinding, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel}) ||
+        !Desc.Bindings.TryPushBack({ShaderBindings::OcclusionTextureBinding, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel}) ||
+        !Desc.Bindings.TryPushBack({ShaderBindings::EmissiveTextureBinding, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel}) ||
         !Desc.Bindings.TryPushBack({ShaderBindings::MaterialSamplerBinding, 1, ERHIBindGroupItemType::Sampler, EShaderStage::Pixel}))
     {
         return nullptr;
@@ -546,9 +717,16 @@ FMeshAsset* FRenderAssetProvider::CreateMesh(void* Context, const FMeshAssetData
     auto* VertexDestination = static_cast<uint8*>(VertexMapping);
     const bool bHasUV = !Data.UVs.IsEmpty();
     const bool bHasNormals = !Data.Normals.IsEmpty();
+    const bool bHasTangents = !Data.Tangents.IsEmpty();
     for (std::size_t Index = 0; Index < Data.Positions.Size(); ++Index)
     {
-        const FBasePassVertex Vertex{Data.Positions[Index], Math::Vector3f(1.0f), bHasUV ? Data.UVs[Index] : Math::Vector2f{}, bHasNormals ? Data.Normals[Index] : Math::Vector3f{}};
+        const FBasePassVertex Vertex{
+            Data.Positions[Index],
+            Math::Vector3f(1.0f),
+            bHasUV ? Data.UVs[Index] : Math::Vector2f{},
+            bHasNormals ? Data.Normals[Index] : Math::Vector3f{},
+            bHasTangents ? Data.Tangents[Index] : Math::Vector4f(1.0f, 0.0f, 0.0f, 1.0f),
+        };
         std::memcpy(VertexDestination, &Vertex, sizeof(Vertex));
         VertexDestination += sizeof(Vertex);
     }
@@ -581,6 +759,7 @@ FMeshAsset* FRenderAssetProvider::CreateMesh(void* Context, const FMeshAssetData
     Mesh->LocalBounds = Bounds;
     Mesh->bHasUV = bHasUV;
     Mesh->bHasNormals = bHasNormals;
+    Mesh->bHasTangents = bHasTangents;
     Mesh->OwnedVertices = std::move(Vertices);
     Mesh->OwnedIndices = std::move(Indices);
     return Mesh;
@@ -591,7 +770,7 @@ void FRenderAssetProvider::DestroyMesh(void*, void* Object) noexcept
     delete static_cast<FOwnedRenderMesh*>(static_cast<FMeshAsset*>(Object));
 }
 
-FMaterialAsset* FRenderAssetProvider::CreateMaterial(void* Context, const FMaterialAssetData& Data, const FCpuTextureAsset* Texture) noexcept
+FMaterialAsset* FRenderAssetProvider::CreateMaterial(void* Context, const FMaterialAssetData& Data, const FMaterialTextureSet& Textures) noexcept
 {
     auto* const Provider = static_cast<FRenderAssetProvider*>(Context);
     if (Provider == nullptr)
@@ -599,17 +778,9 @@ FMaterialAsset* FRenderAssetProvider::CreateMaterial(void* Context, const FMater
         return nullptr;
     }
     Provider->LastResult = ETextureUploadResult::InvalidInput;
-    const bool bTextured = Data.BaseColorTexture.IsValid();
-    if (Provider->Session == nullptr || bTextured != (Texture != nullptr))
+    if (Provider->Session == nullptr || !ValidateMaterialData(Data, Textures))
     {
         return nullptr;
-    }
-    for (const float Component : Data.BaseColor.Values)
-    {
-        if (!Math::IsFinite(Component) || Component < 0.0f)
-        {
-            return nullptr;
-        }
     }
     FSession& Session = *Provider->Session;
     if (Session.bDeviceLost)
@@ -617,34 +788,54 @@ FMaterialAsset* FRenderAssetProvider::CreateMaterial(void* Context, const FMater
         Provider->LastResult = ETextureUploadResult::DeviceLost;
         return nullptr;
     }
-    FTextureResources* Resources = &Session.White;
-    if (bTextured)
+
+    struct FSlotSpec
     {
-        Resources = Session.Textures.Find(Data.BaseColorTexture);
-        if (Resources == nullptr)
+        uint32 Binding;
+        FAssetId Id;
+        const FCpuTextureAsset* Pixels;
+        ETextureUploadSemantic Semantic;
+    };
+    const FSlotSpec Specs[ShaderBindings::MaterialTextureSlotCount] = {
+        {ShaderBindings::BaseColorTextureBinding, Data.BaseColorTexture, Textures.BaseColor, ETextureUploadSemantic::SRGBColor},
+        {ShaderBindings::MetallicRoughnessTextureBinding, Data.MetallicRoughnessTexture, Textures.MetallicRoughness, ETextureUploadSemantic::LinearData},
+        {ShaderBindings::NormalTextureBinding, Data.NormalTexture, Textures.Normal, ETextureUploadSemantic::LinearNormal},
+        {ShaderBindings::OcclusionTextureBinding, Data.OcclusionTexture, Textures.Occlusion, ETextureUploadSemantic::LinearData},
+        {ShaderBindings::EmissiveTextureBinding, Data.EmissiveTexture, Textures.Emissive, ETextureUploadSemantic::SRGBColor},
+    };
+
+    FTextureResources* SlotResources[ShaderBindings::MaterialTextureSlotCount]{};
+    FAcquiredTextureRef Acquired[ShaderBindings::MaterialTextureSlotCount]{};
+    std::size_t AcquiredCount = 0;
+    const auto RollbackAcquired = [&]() noexcept {
+        for (std::size_t Index = AcquiredCount; Index != 0; --Index)
         {
-            FTextureResources Candidate;
-            Provider->LastResult = Session.Upload(Texture->Width, Texture->Height, Texture->Pixels.AsSpan(), Candidate);
-            if (Provider->LastResult != ETextureUploadResult::Success)
-            {
-                return nullptr;
-            }
-            ++Provider->TextureUploads;
-            if (Session.Textures.TryInsert(Data.BaseColorTexture, std::move(Candidate)) != EHashInsertResult::Inserted)
-            {
-                Provider->LastResult = ETextureUploadResult::CacheAllocationFailed;
-                return nullptr;
-            }
-            Resources = Session.Textures.Find(Data.BaseColorTexture);
+            const FAcquiredTextureRef& Ref = Acquired[Index - 1];
+            Session.Release(Ref.Id, Ref.Semantic);
         }
-        ++Resources->References;
-    }
-    else if (!Resources->Image)
+        AcquiredCount = 0;
+    };
+
+    for (std::size_t Slot = 0; Slot < ShaderBindings::MaterialTextureSlotCount; ++Slot)
     {
-        constexpr uint8 White[] = {255, 255, 255, 255};
-        Provider->LastResult = Session.Upload(1, 1, {White, sizeof(White)}, *Resources);
-        if (Provider->LastResult != ETextureUploadResult::Success)
+        const FSlotSpec& Spec = Specs[Slot];
+        ETextureUploadResult Result = ETextureUploadResult::Success;
+        if (Spec.Id.IsValid())
         {
+            Result = Session.AcquireAuthored(Spec.Id, *Spec.Pixels, Spec.Semantic, Provider->TextureUploads, SlotResources[Slot]);
+            if (Result == ETextureUploadResult::Success)
+            {
+                Acquired[AcquiredCount++] = {Spec.Id, Spec.Semantic};
+            }
+        }
+        else
+        {
+            Result = Session.AcquireFallback(Spec.Semantic, SlotResources[Slot]);
+        }
+        if (Result != ETextureUploadResult::Success)
+        {
+            RollbackAcquired();
+            Provider->LastResult = Result;
             return nullptr;
         }
     }
@@ -652,24 +843,21 @@ FMaterialAsset* FRenderAssetProvider::CreateMaterial(void* Context, const FMater
     UniquePtr<FRHIBuffer> UniformBuffer = CreateUploadBuffer(Session.Device, "BasePassMaterialUniforms", sizeof(FMaterialUniforms), EBufferUsageFlags::UniformBuffer);
     if (!UniformBuffer)
     {
-        if (bTextured)
-        {
-            Session.Release(Data.BaseColorTexture);
-        }
+        RollbackAcquired();
         Provider->LastResult = ETextureUploadResult::BindingCreationFailed;
         return nullptr;
     }
     void* const UniformMapping = UniformBuffer->Map(0, sizeof(FMaterialUniforms));
     if (UniformMapping == nullptr)
     {
-        if (bTextured)
-        {
-            Session.Release(Data.BaseColorTexture);
-        }
+        RollbackAcquired();
         Provider->LastResult = ETextureUploadResult::BindingCreationFailed;
         return nullptr;
     }
-    const FMaterialUniforms Uniforms{Math::Vector4f(Data.BaseColor.Values[0], Data.BaseColor.Values[1], Data.BaseColor.Values[2], 1.0f)};
+    FMaterialUniforms Uniforms;
+    Uniforms.BaseColorFactor = Math::Vector4f(Data.BaseColor.Values[0], Data.BaseColor.Values[1], Data.BaseColor.Values[2], Data.NormalTexture.IsValid() ? 1.0f : 0.0f);
+    Uniforms.PBRFactors = Math::Vector4f(Data.MetallicFactor, Data.RoughnessFactor, Data.NormalScale, Data.OcclusionStrength);
+    Uniforms.EmissiveFactor = Math::Vector4f(Data.EmissiveFactor.Values[0], Data.EmissiveFactor.Values[1], Data.EmissiveFactor.Values[2], 0.0f);
     std::memcpy(UniformMapping, &Uniforms, sizeof(Uniforms));
     UniformBuffer->Unmap();
 
@@ -679,23 +867,25 @@ FMaterialAsset* FRenderAssetProvider::CreateMaterial(void* Context, const FMater
     UniformItem.Binding = ShaderBindings::MaterialUniformsBinding;
     UniformItem.Buffer = UniformBuffer.Get();
     UniformItem.Range = sizeof(FMaterialUniforms);
-    FRHIBindGroupItem ImageItem;
-    ImageItem.Binding = ShaderBindings::BaseColorTextureBinding;
-    ImageItem.TextureView = Resources->View.Get();
     FRHIBindGroupItem SamplerItem;
     SamplerItem.Binding = ShaderBindings::MaterialSamplerBinding;
     SamplerItem.Sampler = Session.Sampler.Get();
     UniquePtr<FRHIBindGroup> Binding;
-    if (BindDesc.Name.TryAssign("BasePassMaterial") && BindDesc.Items.TryPushBack(UniformItem) && BindDesc.Items.TryPushBack(ImageItem) && BindDesc.Items.TryPushBack(SamplerItem))
+    bool bBuiltItems = BindDesc.Name.TryAssign("BasePassMaterial") && BindDesc.Items.TryPushBack(UniformItem);
+    for (std::size_t Slot = 0; bBuiltItems && Slot < ShaderBindings::MaterialTextureSlotCount; ++Slot)
+    {
+        FRHIBindGroupItem ImageItem;
+        ImageItem.Binding = Specs[Slot].Binding;
+        ImageItem.TextureView = SlotResources[Slot]->View.Get();
+        bBuiltItems = BindDesc.Items.TryPushBack(ImageItem);
+    }
+    if (bBuiltItems && BindDesc.Items.TryPushBack(SamplerItem))
     {
         Binding = OwnRHI(Session.Device.CreateBindGroup(BindDesc));
     }
     if (!Binding)
     {
-        if (bTextured)
-        {
-            Session.Release(Data.BaseColorTexture);
-        }
+        RollbackAcquired();
         Provider->LastResult = ETextureUploadResult::BindingCreationFailed;
         return nullptr;
     }
@@ -703,10 +893,7 @@ FMaterialAsset* FRenderAssetProvider::CreateMaterial(void* Context, const FMater
     if (Material == nullptr)
     {
         Binding.Reset();
-        if (bTextured)
-        {
-            Session.Release(Data.BaseColorTexture);
-        }
+        RollbackAcquired();
         Provider->LastResult = ETextureUploadResult::CacheAllocationFailed;
         return nullptr;
     }
@@ -714,12 +901,20 @@ FMaterialAsset* FRenderAssetProvider::CreateMaterial(void* Context, const FMater
     Material->OwnedUniformBuffer = std::move(UniformBuffer);
     Material->Binding = std::move(Binding);
     Material->PassMask = ERenderMeshPassMask::SceneColor;
-    Material->BaseColor = Uniforms.BaseColorFactor;
+    Material->BaseColor = Math::Vector4f(Data.BaseColor.Values[0], Data.BaseColor.Values[1], Data.BaseColor.Values[2], 1.0f);
     Material->MaterialUniformBuffer = Material->OwnedUniformBuffer.Get();
-    Material->BaseColorTexture = Resources->Image.Get();
+    Material->BaseColorTexture = SlotResources[0]->Image.Get();
+    Material->MetallicRoughnessTexture = SlotResources[1]->Image.Get();
+    Material->NormalTexture = SlotResources[2]->Image.Get();
+    Material->OcclusionTexture = SlotResources[3]->Image.Get();
+    Material->EmissiveTexture = SlotResources[4]->Image.Get();
     Material->MaterialBindGroup = Material->Binding.Get();
-    Material->bRequiresUV = bTextured;
-    Material->TextureId = Data.BaseColorTexture;
+    Material->bRequiresUV = Data.HasAnyTexture();
+    Material->AcquiredTextureCount = AcquiredCount;
+    for (std::size_t Index = 0; Index < AcquiredCount; ++Index)
+    {
+        Material->AcquiredTextures[Index] = Acquired[Index];
+    }
     ++Session.Materials;
     Provider->LastResult = ETextureUploadResult::Success;
     return Material;
@@ -733,11 +928,16 @@ void FRenderAssetProvider::DestroyMaterial(void* Context, void* Object) noexcept
         return;
     }
     auto& Session = *static_cast<FRenderAssetProvider*>(Context)->Session;
-    const FAssetId TextureId = Material->TextureId;
-    delete Material;
-    if (TextureId.IsValid())
+    FAcquiredTextureRef Acquired[ShaderBindings::MaterialTextureSlotCount]{};
+    const std::size_t Count = Material->AcquiredTextureCount;
+    for (std::size_t Index = 0; Index < Count; ++Index)
     {
-        Session.Release(TextureId);
+        Acquired[Index] = Material->AcquiredTextures[Index];
+    }
+    delete Material;
+    for (std::size_t Index = 0; Index < Count; ++Index)
+    {
+        Session.Release(Acquired[Index].Id, Acquired[Index].Semantic);
     }
     --Session.Materials;
 }

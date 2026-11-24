@@ -25,7 +25,14 @@ type SourceNode = {
     transform: Transform;
     primitives: SourcePrimitive[];
 };
-type SourceMaterial = { index: number | null; name: string; image: number | null };
+type SourceMaterialImages = {
+    baseColor: number | null;
+    metallicRoughness: number | null;
+    normal: number | null;
+    occlusion: number | null;
+    emissive: number | null;
+};
+type SourceMaterial = { index: number | null; name: string; image: number | null; images?: SourceMaterialImages };
 type SourceImage = { index: number; name: string };
 type Inspection = ImportReport & {
     sourceDocumentSha256: string;
@@ -144,6 +151,10 @@ async function BuildRecipe(root: string, manifest: ImportManifest, inspection: I
         return Required(assetsBySelector.get(selector), selector);
     };
 
+    const MaterialImageSlots = (material: SourceMaterial): (number | null)[] => material.images
+        ? [material.images.baseColor, material.images.metallicRoughness, material.images.normal, material.images.occlusion, material.images.emissive]
+        : [material.image, null, null, null, null];
+
     for (const node of inspection.nodes) {
         const binding = Required(nodesByIndex.get(node.index), `node/${node.index}`);
         usedNodes.add(node.index);
@@ -155,7 +166,9 @@ async function BuildRecipe(root: string, manifest: ImportManifest, inspection: I
             const material = LookupAsset(`material/${primitive.material ?? "default"}`);
             const draw = Take(draws, `${binding.key}/${mesh.key}`);
             const sourceMaterial = Required(sourceMaterials.get(primitive.material), AssetSelector(material));
-            if (sourceMaterial.image !== null) LookupAsset(`image/${sourceMaterial.image}`);
+            for (const image of MaterialImageSlots(sourceMaterial)) {
+                if (image !== null) LookupAsset(`image/${image}`);
+            }
             scene.entities.push({
                 id: draw.id,
                 parent: binding.id,
@@ -177,8 +190,8 @@ async function BuildRecipe(root: string, manifest: ImportManifest, inspection: I
             lines.push([asset.kind, asset.selector.mesh, asset.selector.primitive, asset.id, asset.path].join("\t"));
         } else if (asset.kind === "material") {
             const material = Required(sourceMaterials.get(asset.selector.material), AssetSelector(asset));
-            const image = material.image === null ? "-" : LookupAsset(`image/${material.image}`).id;
-            lines.push([asset.kind, asset.selector.material ?? -1, image, asset.id, asset.path].join("\t"));
+            const images = MaterialImageSlots(material).map(image => image === null ? "-" : LookupAsset(`image/${image}`).id).join(",");
+            lines.push([asset.kind, asset.selector.material ?? -1, images, asset.id, asset.path].join("\t"));
         } else {
             lines.push([asset.kind, asset.selector.image, "-", asset.id, asset.path].join("\t"));
         }

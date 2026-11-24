@@ -1,0 +1,61 @@
+#ifndef LE_SHADER_SHADING_PBR_LSI
+#define LE_SHADER_SHADING_PBR_LSI
+
+#include "../Common/Math.lsi"
+
+static const float LE_PI = 3.14159265359;
+
+float3 ApplyNormalMap(
+    float3 GeometricNormal,
+    float4 WorldTangent,
+    float3 SampledNormal,
+    float NormalScale,
+    bool bHasTangents,
+    bool bHasNormalTexture)
+{
+    if (!bHasTangents || !bHasNormalTexture)
+    {
+        return GeometricNormal;
+    }
+    float3 Tangent;
+    const float3 ProjectedTangent = WorldTangent.xyz - GeometricNormal * dot(WorldTangent.xyz, GeometricNormal);
+    if (!TryNormalizeSafe(ProjectedTangent, Tangent))
+    {
+        return GeometricNormal;
+    }
+    const float3 Bitangent = cross(GeometricNormal, Tangent) * WorldTangent.w;
+    const float3 TangentNormal = float3(
+        (SampledNormal.x * 2.0 - 1.0) * NormalScale,
+        (SampledNormal.y * 2.0 - 1.0) * NormalScale,
+        SampledNormal.z * 2.0 - 1.0);
+    float3 Perturbed;
+    if (!TryNormalizeSafe(Tangent * TangentNormal.x + Bitangent * TangentNormal.y + GeometricNormal * TangentNormal.z, Perturbed))
+    {
+        return GeometricNormal;
+    }
+    return Perturbed;
+}
+
+float D_GGX(float NdotH, float Alpha)
+{
+    const float AlphaSq = Alpha * Alpha;
+    const float Denom = NdotH * NdotH * (AlphaSq - 1.0) + 1.0;
+    return AlphaSq / max(LE_PI * Denom * Denom, 1e-6);
+}
+
+float V_SmithGGXCorrelated(float NdotV, float NdotL, float Alpha)
+{
+    const float AlphaSq = Alpha * Alpha;
+    const float GGXV = NdotL * sqrt(NdotV * NdotV * (1.0 - AlphaSq) + AlphaSq);
+    const float GGXL = NdotV * sqrt(NdotL * NdotL * (1.0 - AlphaSq) + AlphaSq);
+    return 0.5 / max(GGXV + GGXL, 1e-5);
+}
+
+float3 F_Schlick(float VdotH, float3 F0)
+{
+    const float OneMinus = saturate(1.0 - VdotH);
+    const float Pow5 = OneMinus * OneMinus * OneMinus * OneMinus * OneMinus;
+    return F0 + (1.0 - F0) * Pow5;
+}
+
+#endif

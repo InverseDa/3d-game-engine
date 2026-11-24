@@ -4,9 +4,8 @@
 #include "Asset/TextureAssetTypes.h"
 #include "Containers/Array.h"
 #include "Containers/Span.h"
+#include "Math/MathUtility.h"
 #include "Math/Vector.h"
-
-#include <cmath>
 
 namespace LE
 {
@@ -14,6 +13,8 @@ namespace LE
 inline constexpr uint32 AssetFileVersion = 1;
 inline constexpr uint32 TexturedAssetFileVersion = 2;
 inline constexpr uint32 MeshNormalsAssetFileVersion = 3;
+inline constexpr uint32 PBRMaterialAssetFileVersion = 3;
+inline constexpr uint32 MeshTangentsAssetFileVersion = 4;
 inline constexpr std::size_t MaxAssetFileBytes = 128 * 1024 * 1024;
 inline constexpr std::size_t MaxAssetPathBytes = 1024;
 inline constexpr std::size_t MaxAssetFileHeaderBytes = 48 + MaxAssetPathBytes;
@@ -33,7 +34,10 @@ struct FAssetFileHeaderView
 
 struct FMeshAssetData
 {
-    explicit FMeshAssetData(IAllocator& Allocator = GetDefaultAllocator()) noexcept : Positions(Allocator), Indices(Allocator), UVs(Allocator), Normals(Allocator) {}
+    explicit FMeshAssetData(IAllocator& Allocator = GetDefaultAllocator()) noexcept
+        : Positions(Allocator), Indices(Allocator), UVs(Allocator), Normals(Allocator), Tangents(Allocator)
+    {
+    }
 
     Array<Math::Vector3f> Positions;
     Array<uint32> Indices;
@@ -41,6 +45,8 @@ struct FMeshAssetData
     Array<Math::Vector2f> UVs;
     // Empty for v1/v2, or one unit-length authored normal per vertex.
     Array<Math::Vector3f> Normals;
+    // Empty for v1/v2/v3, or one unit-length tangent (xyz) + handedness sign (w = +/-1) per vertex.
+    Array<Math::Vector4f> Tangents;
     Math::Vector3f BoundsMin;
     Math::Vector3f BoundsMax;
 };
@@ -50,13 +56,39 @@ inline bool IsValidAssetMeshNormal(const Math::Vector3f& Normal) noexcept
     const double X = Normal.Values[0];
     const double Y = Normal.Values[1];
     const double Z = Normal.Values[2];
-    return std::abs(X * X + Y * Y + Z * Z - 1.0) <= 1e-4;
+    const double SquaredLength = X * X + Y * Y + Z * Z;
+    return Math::IsFinite(SquaredLength) && Math::Abs(SquaredLength - 1.0) <= 1e-4;
+}
+
+inline bool IsValidAssetMeshTangent(const Math::Vector4f& Tangent) noexcept
+{
+    const double X = Tangent.Values[0];
+    const double Y = Tangent.Values[1];
+    const double Z = Tangent.Values[2];
+    const float W = Tangent.Values[3];
+    const double SquaredLength = X * X + Y * Y + Z * Z;
+    return Math::IsFinite(SquaredLength) && Math::Abs(SquaredLength - 1.0) <= 1e-4 && (W == 1.0f || W == -1.0f);
 }
 
 struct FMaterialAssetData
 {
     Math::Vector3f BaseColor{1.0f};
+    float MetallicFactor = 0.0f;
+    float RoughnessFactor = 1.0f;
+    float NormalScale = 1.0f;
+    float OcclusionStrength = 1.0f;
+    Math::Vector3f EmissiveFactor{0.0f};
     FAssetId BaseColorTexture;
+    FAssetId MetallicRoughnessTexture;
+    FAssetId NormalTexture;
+    FAssetId OcclusionTexture;
+    FAssetId EmissiveTexture;
+
+    bool HasAnyTexture() const noexcept
+    {
+        return BaseColorTexture.IsValid() || MetallicRoughnessTexture.IsValid() || NormalTexture.IsValid() ||
+               OcclusionTexture.IsValid() || EmissiveTexture.IsValid();
+    }
 };
 
 struct FCpuTextureAsset
@@ -66,6 +98,15 @@ struct FCpuTextureAsset
     uint32 Width = 0;
     uint32 Height = 0;
     Array<uint8> Pixels;
+};
+
+struct FMaterialTextureSet
+{
+    const FCpuTextureAsset* BaseColor = nullptr;
+    const FCpuTextureAsset* MetallicRoughness = nullptr;
+    const FCpuTextureAsset* Normal = nullptr;
+    const FCpuTextureAsset* Occlusion = nullptr;
+    const FCpuTextureAsset* Emissive = nullptr;
 };
 
 enum class EAssetFormatResult : uint8

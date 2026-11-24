@@ -424,20 +424,21 @@ template <typename Asset, typename Data> EAssetLoadResult FAssetLoadSession::Loa
             return DecodeResult;
         }
 
-        FCpuTextureAssetHandle Texture;
-        FAssetId TextureId;
-        bool bOwnTextureEntry = false;
-        const auto RollbackTexture = [&]() noexcept {
-            if (bOwnTextureEntry)
+        FCpuTextureAssetHandle OwnedTextures[5]{};
+        std::size_t OwnedTextureCount = 0;
+        FAssetId ReportedDependencyId;
+        const auto RollbackTextures = [&]() noexcept {
+            for (std::size_t Index = OwnedTextureCount; Index != 0; --Index)
             {
-                static_cast<void>(Registry.Unregister(Texture));
+                static_cast<void>(Registry.Unregister(OwnedTextures[Index - 1]));
             }
+            OwnedTextureCount = 0;
         };
         const auto ReportMaterial = [&](EAssetLoadResult Result, EAssetRegisterResult RegisterResult = EAssetRegisterResult::Success) noexcept {
             Report(Diagnostic, Result, Id, Entry.Path, EFileSystemResult::Success, EAssetFormatResult::Success, RegisterResult);
             if (Diagnostic != nullptr && Result != EAssetLoadResult::Success)
             {
-                Diagnostic->DependencyId = TextureId;
+                Diagnostic->DependencyId = ReportedDependencyId;
             }
             return Result;
         };
@@ -461,29 +462,77 @@ template <typename Asset, typename Data> EAssetLoadResult FAssetLoadSession::Loa
         {
             if constexpr (std::is_same<Asset, FMaterialAsset>::value)
             {
-                TextureId = Payload.BaseColorTexture;
-                const FCpuTextureAsset* Pixels = nullptr;
-                if (TextureId.IsValid())
+                FMaterialTextureSet Textures{};
+                struct FTextureSlot
                 {
-                    bOwnTextureEntry = Registry.TryFindById(TextureId, Texture) == EAssetFindResult::NotFound;
+                    FAssetId Id;
+                    const FCpuTextureAsset** Target;
+                };
+                const FTextureSlot Slots[] = {
+                    {Payload.BaseColorTexture, &Textures.BaseColor},
+                    {Payload.MetallicRoughnessTexture, &Textures.MetallicRoughness},
+                    {Payload.NormalTexture, &Textures.Normal},
+                    {Payload.OcclusionTexture, &Textures.Occlusion},
+                    {Payload.EmissiveTexture, &Textures.Emissive},
+                };
+                FAssetId LoadedIds[5]{};
+                const FCpuTextureAsset* LoadedPixels[5]{};
+                std::size_t LoadedCount = 0;
+                for (const FTextureSlot& Slot : Slots)
+                {
+                    if (!Slot.Id.IsValid())
+                    {
+                        continue;
+                    }
+                    if (!ReportedDependencyId.IsValid())
+                    {
+                        ReportedDependencyId = Slot.Id;
+                    }
+                    bool bReused = false;
+                    for (std::size_t Prior = 0; Prior < LoadedCount; ++Prior)
+                    {
+                        if (LoadedIds[Prior] == Slot.Id)
+                        {
+                            *Slot.Target = LoadedPixels[Prior];
+                            bReused = true;
+                            break;
+                        }
+                    }
+                    if (bReused)
+                    {
+                        continue;
+                    }
+                    FCpuTextureAssetHandle TextureHandle;
+                    const bool bOwnTextureEntry = Registry.TryFindById(Slot.Id, TextureHandle) == EAssetFindResult::NotFound;
                     FAssetLoadDiagnostic Dependency(Allocator);
-                    const auto LoadResult = LoadAssetInternal(TextureId, Texture, TAssetLoadProvider<FCpuTextureAsset, FCpuTextureAsset>{}, &Dependency);
+                    const auto LoadResult = LoadAssetInternal(Slot.Id, TextureHandle, TAssetLoadProvider<FCpuTextureAsset, FCpuTextureAsset>{}, &Dependency);
                     if (LoadResult != EAssetLoadResult::Success)
                     {
+                        RollbackTextures();
                         Report(Diagnostic, LoadResult, Id, Entry.Path, Dependency.FileResult, Dependency.FormatResult, Dependency.RegistrationResult);
                         if (Diagnostic != nullptr)
                         {
-                            Diagnostic->DependencyId = TextureId;
+                            Diagnostic->DependencyId = Slot.Id;
                         }
                         return LoadResult;
                     }
-                    if (Registry.Resolve(Texture, Pixels) != EAssetResolveResult::Success)
+                    if (bOwnTextureEntry)
                     {
-                        RollbackTexture();
+                        OwnedTextures[OwnedTextureCount++] = TextureHandle;
+                    }
+                    const FCpuTextureAsset* Pixels = nullptr;
+                    if (Registry.Resolve(TextureHandle, Pixels) != EAssetResolveResult::Success)
+                    {
+                        ReportedDependencyId = Slot.Id;
+                        RollbackTextures();
                         return ReportMaterial(EAssetLoadResult::ProviderFailed);
                     }
+                    LoadedIds[LoadedCount] = Slot.Id;
+                    LoadedPixels[LoadedCount] = Pixels;
+                    ++LoadedCount;
+                    *Slot.Target = Pixels;
                 }
-                Registration.Object = Provider.Create(Provider.Context, Payload, Pixels);
+                Registration.Object = Provider.Create(Provider.Context, Payload, Textures);
             }
             else
             {
@@ -491,7 +540,7 @@ template <typename Asset, typename Data> EAssetLoadResult FAssetLoadSession::Loa
             }
             if (Registration.Object == nullptr)
             {
-                RollbackTexture();
+                RollbackTextures();
                 return ReportMaterial(EAssetLoadResult::ProviderFailed);
             }
             Registration.ProviderContext = Provider.Context;
@@ -501,7 +550,7 @@ template <typename Asset, typename Data> EAssetLoadResult FAssetLoadSession::Loa
         if (RegisterResult != EAssetRegisterResult::Success)
         {
             Registration.Destroy(Registration.ProviderContext, Registration.Object);
-            RollbackTexture();
+            RollbackTextures();
             return ReportMaterial(EAssetLoadResult::RegistrationFailed, RegisterResult);
         }
         return Report(Diagnostic, EAssetLoadResult::Success, Id, Entry.Path);

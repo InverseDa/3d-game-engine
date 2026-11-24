@@ -87,10 +87,10 @@ bool TestMaterial(const FAssetId Id)
     Material.BaseColor.Values[0] = -1.0f;
     Result &= ExpectFormat(EncodeAssetFile(Id, Path, Material, Repeat) == EAssetFormatResult::InvalidPayload, "negative colors are rejected");
 
-    Bytes[4] = 4;
+    Bytes[4] = 5;
     Result &= ExpectFormat(ReadAssetFileHeader(Bytes.AsSpan(), Header) == EAssetFormatResult::UnsupportedVersion && Header.Path.Size() == MaxAssetPathBytes, "unknown version preserves header output");
-    Bytes[4] = MeshNormalsAssetFileVersion;
-    Result &= ExpectFormat(ReadAssetFileHeader(Bytes.AsSpan(), Header) == EAssetFormatResult::UnsupportedVersion && Header.Path.Size() == MaxAssetPathBytes, "mesh v3 rejects material type");
+    Bytes[4] = MeshTangentsAssetFileVersion;
+    Result &= ExpectFormat(ReadAssetFileHeader(Bytes.AsSpan(), Header) == EAssetFormatResult::UnsupportedVersion && Header.Path.Size() == MaxAssetPathBytes, "mesh v4 rejects material type");
     Bytes[4] = 1;
     Result &= ExpectFormat(ReadAssetFileHeader(Bytes.AsSpan().First(HeaderSize - 1), Bytes.Size(), Header) == EAssetFormatResult::InvalidHeader, "truncated path is rejected");
     Result &= ExpectFormat(ReadAssetFileHeader(Bytes.AsSpan().First(HeaderSize), MaxAssetFileBytes + 1, Header) == EAssetFormatResult::LimitExceeded, "file size cap applies to prefix reads");
@@ -332,6 +332,111 @@ bool TestAllocationFailure(const FAssetId Id)
     return ExpectFormat(Allocator.Live == 0, "all codec allocations freed") && Result;
 }
 
+bool TestMeshTangentsAndPBRMaterial(const FAssetId Id)
+{
+    bool Result = true;
+    const StringView MeshPath = "Game/Meshes/Tangents";
+    FMeshAssetData Mesh;
+    Mesh.Positions = {Math::Vector3f{0, 0, 0}, Math::Vector3f{1, 0, 0}, Math::Vector3f{0, 1, 0}};
+    Mesh.Indices = {0, 1, 2};
+    Mesh.UVs = {Math::Vector2f{0, 0}, Math::Vector2f{1, 0}, Math::Vector2f{0, 1}};
+    Mesh.Normals = {Math::Vector3f{0, 0, 1}, Math::Vector3f{0, 0, 1}, Math::Vector3f{0, 0, 1}};
+    Mesh.Tangents = {Math::Vector4f{1, 0, 0, 1}, Math::Vector4f{0, 1, 0, -1}, Math::Vector4f{1, 0, 0, 1}};
+
+    Array<uint8> Bytes;
+    FAssetFileHeaderView Header;
+    FMeshAssetData DecodedMesh;
+    const std::size_t ExpectedV4Payload = 12 + 3 * (12 + 8 + 12 + 16) + 3 * 4;
+    Result &= ExpectFormat(EncodeAssetFile(Id, MeshPath, Mesh, Bytes) == EAssetFormatResult::Success &&
+                           ReadAssetFileHeader(Bytes.AsSpan(), Header) == EAssetFormatResult::Success &&
+                           Header.Version == MeshTangentsAssetFileVersion && Header.PayloadSize == ExpectedV4Payload &&
+                           DecodeAssetFile(Bytes.AsSpan(), DecodedMesh) == EAssetFormatResult::Success &&
+                           DecodedMesh.Tangents.Size() == 3 && DecodedMesh.Tangents[1] == Math::Vector4f{0, 1, 0, -1},
+                           "v4 mesh round trips unit tangents and handedness");
+
+    uint8* const MeshPayload = Bytes.Data() + Header.PayloadOffset;
+    MeshPayload[8] = 1; // missing tangent flag in v4
+    Result &= ExpectFormat(DecodeAssetFile(Bytes.AsSpan(), DecodedMesh) == EAssetFormatResult::InvalidPayload, "v4 mesh requires tangent flag");
+    MeshPayload[8] = 3;
+
+    Mesh.Tangents[0] = Math::Vector4f{1, 0, 0, 0.5f};
+    Result &= ExpectFormat(EncodeAssetFile(Id, MeshPath, Mesh, Bytes) == EAssetFormatResult::InvalidPayload, "v4 rejects non-sign tangent handedness");
+    Mesh.Tangents[0] = Math::Vector4f{2, 0, 0, 1};
+    Result &= ExpectFormat(EncodeAssetFile(Id, MeshPath, Mesh, Bytes) == EAssetFormatResult::InvalidPayload, "v4 rejects non-unit tangent vector");
+    Mesh.Tangents[0] = Math::Vector4f{1, 0, 0, 1};
+    Mesh.Normals.Clear();
+    Result &= ExpectFormat(EncodeAssetFile(Id, MeshPath, Mesh, Bytes) == EAssetFormatResult::InvalidPayload, "v4 rejects tangents without normals");
+    Mesh.Tangents.Clear();
+    Result &= ExpectFormat(EncodeAssetFile(Id, MeshPath, Mesh, Bytes) == EAssetFormatResult::Success &&
+                           DecodeAssetFile(Bytes.AsSpan(), DecodedMesh) == EAssetFormatResult::Success &&
+                           DecodedMesh.Tangents.IsEmpty(), "v2 mesh decode clears prior tangents");
+
+    FAssetId TexBase, TexMR, TexNorm, TexAO, TexEmissive;
+    FAssetId::TryParse("e8000000-0000-4000-8000-000000000010", TexBase);
+    FAssetId::TryParse("e8000000-0000-4000-8000-000000000011", TexMR);
+    FAssetId::TryParse("e8000000-0000-4000-8000-000000000012", TexNorm);
+    FAssetId::TryParse("e8000000-0000-4000-8000-000000000013", TexAO);
+    FAssetId::TryParse("e8000000-0000-4000-8000-000000000014", TexEmissive);
+
+    const StringView MatPath = "Game/Materials/PBR";
+    FMaterialAssetData PBR;
+    PBR.BaseColor = Math::Vector3f{0.8f, 0.6f, 0.4f};
+    PBR.MetallicFactor = 0.9f;
+    PBR.RoughnessFactor = 0.25f;
+    PBR.NormalScale = 1.5f;
+    PBR.OcclusionStrength = 0.75f;
+    PBR.EmissiveFactor = Math::Vector3f{2.5f, 1.0f, 0.25f};
+    PBR.BaseColorTexture = TexBase;
+    PBR.MetallicRoughnessTexture = TexMR;
+    PBR.NormalTexture = TexNorm;
+    PBR.OcclusionTexture = TexAO;
+    PBR.EmissiveTexture = TexEmissive;
+
+    FMaterialAssetData DecodedMat;
+    Result &= ExpectFormat(EncodeAssetFile(Id, MatPath, PBR, Bytes) == EAssetFormatResult::Success &&
+                           ReadAssetFileHeader(Bytes.AsSpan(), Header) == EAssetFormatResult::Success &&
+                           Header.Version == PBRMaterialAssetFileVersion && Header.PayloadSize == 44 + 5 * FUuid::ByteCount &&
+                           DecodeAssetFile(Bytes.AsSpan(), DecodedMat) == EAssetFormatResult::Success &&
+                           DecodedMat.BaseColor == PBR.BaseColor && DecodedMat.MetallicFactor == PBR.MetallicFactor &&
+                           DecodedMat.RoughnessFactor == PBR.RoughnessFactor && DecodedMat.NormalScale == PBR.NormalScale &&
+                           DecodedMat.OcclusionStrength == PBR.OcclusionStrength && DecodedMat.EmissiveFactor == PBR.EmissiveFactor &&
+                           DecodedMat.BaseColorTexture == TexBase && DecodedMat.MetallicRoughnessTexture == TexMR &&
+                           DecodedMat.NormalTexture == TexNorm && DecodedMat.OcclusionTexture == TexAO &&
+                           DecodedMat.EmissiveTexture == TexEmissive,
+                           "v3 PBR material round trips all factors and 5 texture UUIDs");
+
+    Bytes[Header.PayloadOffset] |= 0x80;
+    Result &= ExpectFormat(DecodeAssetFile(Bytes.AsSpan(), DecodedMat) == EAssetFormatResult::InvalidPayload, "v3 PBR material rejects unknown texture flag bits");
+
+    FMaterialAssetData BadMat = PBR;
+    BadMat.MetallicFactor = 1.5f;
+    Result &= ExpectFormat(EncodeAssetFile(Id, MatPath, BadMat, Bytes) == EAssetFormatResult::InvalidPayload, "v3 rejects metallic factor > 1");
+    BadMat = PBR;
+    BadMat.RoughnessFactor = -0.1f;
+    Result &= ExpectFormat(EncodeAssetFile(Id, MatPath, BadMat, Bytes) == EAssetFormatResult::InvalidPayload, "v3 rejects negative roughness factor");
+    BadMat = PBR;
+    BadMat.NormalScale = -1.0f;
+    Result &= ExpectFormat(EncodeAssetFile(Id, MatPath, BadMat, Bytes) == EAssetFormatResult::InvalidPayload, "v3 rejects negative normal scale");
+    BadMat = PBR;
+    BadMat.OcclusionStrength = 2.0f;
+    Result &= ExpectFormat(EncodeAssetFile(Id, MatPath, BadMat, Bytes) == EAssetFormatResult::InvalidPayload, "v3 rejects occlusion strength > 1");
+    BadMat = PBR;
+    BadMat.EmissiveFactor = Math::Vector3f{0.0f, -0.5f, 0.0f};
+    Result &= ExpectFormat(EncodeAssetFile(Id, MatPath, BadMat, Bytes) == EAssetFormatResult::InvalidPayload, "v3 rejects negative emissive factor");
+
+    FMaterialAssetData Legacy;
+    Legacy.BaseColor = Math::Vector3f{0.5f, 0.5f, 0.5f};
+    Result &= ExpectFormat(EncodeAssetFile(Id, MatPath, Legacy, Bytes) == EAssetFormatResult::Success &&
+                           ReadAssetFileHeader(Bytes.AsSpan(), Header) == EAssetFormatResult::Success &&
+                           Header.Version == AssetFileVersion &&
+                           DecodeAssetFile(Bytes.AsSpan(), DecodedMat) == EAssetFormatResult::Success &&
+                           DecodedMat.MetallicFactor == 0.0f && DecodedMat.RoughnessFactor == 1.0f &&
+                           DecodedMat.NormalScale == 1.0f && DecodedMat.OcclusionStrength == 1.0f &&
+                           DecodedMat.EmissiveFactor == Math::Vector3f{0.0f} && !DecodedMat.HasAnyTexture(),
+                           "legacy v1 material decodes with dielectric PBR defaults");
+    return Result;
+}
+
 } // namespace
 
 bool RunAssetFormatTests()
@@ -345,6 +450,7 @@ bool RunAssetFormatTests()
     Result &= TestMesh(Id);
     Result &= TestTexturedPayloads(Id);
     Result &= TestMeshNormals(Id);
+    Result &= TestMeshTangentsAndPBRMaterial(Id);
     Result &= TestTexture(Id);
     Result &= TestAllocationFailure(Id);
     return Result;

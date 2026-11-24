@@ -40,6 +40,27 @@
       "id": "194ec5c8-4f2a-4073-81e0-aef81ace0105",
       "path": "Game/Textures/LanternBaseColor",
       "selector": { "image": 0 }
+    },
+    {
+      "key": "texture-lantern-metallic-roughness",
+      "kind": "texture",
+      "id": "194ec5c8-4f2a-4073-81e0-aef81ace0106",
+      "path": "Game/Textures/LanternMetallicRoughness",
+      "selector": { "image": 1 }
+    },
+    {
+      "key": "texture-lantern-normal",
+      "kind": "texture",
+      "id": "194ec5c8-4f2a-4073-81e0-aef81ace0107",
+      "path": "Game/Textures/LanternNormal",
+      "selector": { "image": 2 }
+    },
+    {
+      "key": "texture-lantern-emissive",
+      "kind": "texture",
+      "id": "194ec5c8-4f2a-4073-81e0-aef81ace0108",
+      "path": "Game/Textures/LanternEmissive",
+      "selector": { "image": 3 }
     }
   ],
   "nodes": [

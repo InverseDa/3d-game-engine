@@ -535,6 +535,11 @@ FSourceError ParseMaterial(const StringView Source, FMaterialAssetData& Material
 
     FTokenCursor Tokens(TextWithoutBom(Source));
     bool bHasColor = false;
+    bool bHasMetallic = false;
+    bool bHasRoughness = false;
+    bool bHasNormalScale = false;
+    bool bHasOcclusionStrength = false;
+    bool bHasEmissive = false;
     std::size_t Line = 0;
     for (StringView Kind = Tokens.Next(&Line); !Kind.IsEmpty(); Kind = Tokens.Next(&Line))
     {
@@ -550,6 +555,66 @@ FSourceError ParseMaterial(const StringView Source, FMaterialAssetData& Material
             }
             bHasColor = true;
         }
+        else if (Kind == StringView("metallic"))
+        {
+            if (bHasMetallic)
+            {
+                return {"duplicate metallic directive", Line};
+            }
+            if (!Decimal.Parse(Tokens.Next(), Material.MetallicFactor) || Material.MetallicFactor < 0.0f || Material.MetallicFactor > 1.0f)
+            {
+                return {"expected metallic followed by a finite decimal in [0, 1]", Line};
+            }
+            bHasMetallic = true;
+        }
+        else if (Kind == StringView("roughness"))
+        {
+            if (bHasRoughness)
+            {
+                return {"duplicate roughness directive", Line};
+            }
+            if (!Decimal.Parse(Tokens.Next(), Material.RoughnessFactor) || Material.RoughnessFactor < 0.0f || Material.RoughnessFactor > 1.0f)
+            {
+                return {"expected roughness followed by a finite decimal in [0, 1]", Line};
+            }
+            bHasRoughness = true;
+        }
+        else if (Kind == StringView("normal-scale"))
+        {
+            if (bHasNormalScale)
+            {
+                return {"duplicate normal-scale directive", Line};
+            }
+            if (!Decimal.Parse(Tokens.Next(), Material.NormalScale) || Material.NormalScale < 0.0f)
+            {
+                return {"expected normal-scale followed by a finite non-negative decimal", Line};
+            }
+            bHasNormalScale = true;
+        }
+        else if (Kind == StringView("occlusion-strength"))
+        {
+            if (bHasOcclusionStrength)
+            {
+                return {"duplicate occlusion-strength directive", Line};
+            }
+            if (!Decimal.Parse(Tokens.Next(), Material.OcclusionStrength) || Material.OcclusionStrength < 0.0f || Material.OcclusionStrength > 1.0f)
+            {
+                return {"expected occlusion-strength followed by a finite decimal in [0, 1]", Line};
+            }
+            bHasOcclusionStrength = true;
+        }
+        else if (Kind == StringView("emissive"))
+        {
+            if (bHasEmissive)
+            {
+                return {"duplicate emissive directive", Line};
+            }
+            if (!ParseVector(Tokens, Decimal, Material.EmissiveFactor) || Material.EmissiveFactor[0] < 0.0f || Material.EmissiveFactor[1] < 0.0f || Material.EmissiveFactor[2] < 0.0f)
+            {
+                return {"expected emissive followed by three finite non-negative decimal components", Line};
+            }
+            bHasEmissive = true;
+        }
         else if (Kind == StringView("base-color-texture"))
         {
             if (Material.BaseColorTexture.IsValid())
@@ -561,9 +626,53 @@ FSourceError ParseMaterial(const StringView Source, FMaterialAssetData& Material
                 return {"expected base-color-texture followed by a non-nil lowercase canonical UUID", Line};
             }
         }
+        else if (Kind == StringView("metallic-roughness-texture"))
+        {
+            if (Material.MetallicRoughnessTexture.IsValid())
+            {
+                return {"duplicate metallic-roughness-texture directive", Line};
+            }
+            if (!FAssetId::TryParse(Tokens.Next(), Material.MetallicRoughnessTexture))
+            {
+                return {"expected metallic-roughness-texture followed by a non-nil lowercase canonical UUID", Line};
+            }
+        }
+        else if (Kind == StringView("normal-texture"))
+        {
+            if (Material.NormalTexture.IsValid())
+            {
+                return {"duplicate normal-texture directive", Line};
+            }
+            if (!FAssetId::TryParse(Tokens.Next(), Material.NormalTexture))
+            {
+                return {"expected normal-texture followed by a non-nil lowercase canonical UUID", Line};
+            }
+        }
+        else if (Kind == StringView("occlusion-texture"))
+        {
+            if (Material.OcclusionTexture.IsValid())
+            {
+                return {"duplicate occlusion-texture directive", Line};
+            }
+            if (!FAssetId::TryParse(Tokens.Next(), Material.OcclusionTexture))
+            {
+                return {"expected occlusion-texture followed by a non-nil lowercase canonical UUID", Line};
+            }
+        }
+        else if (Kind == StringView("emissive-texture"))
+        {
+            if (Material.EmissiveTexture.IsValid())
+            {
+                return {"duplicate emissive-texture directive", Line};
+            }
+            if (!FAssetId::TryParse(Tokens.Next(), Material.EmissiveTexture))
+            {
+                return {"expected emissive-texture followed by a non-nil lowercase canonical UUID", Line};
+            }
+        }
         else
         {
-            return {"unsupported material directive; expected base-color or base-color-texture", Line};
+            return {"unsupported material directive", Line};
         }
     }
     return bHasColor ? FSourceError{} : FSourceError{"material requires a base-color directive"};

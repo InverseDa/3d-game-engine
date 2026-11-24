@@ -37,6 +37,7 @@ UniquePtr<FRHIPipeline_Graphics> CreateBasePassPipeline(FRHIDevice& Device, FRHI
         !Desc.VertexAttributes.TryPushBack({1, 0, EPixelFormat::R32G32B32_FLOAT, offsetof(FBasePassVertex, Color)}) ||
         !Desc.VertexAttributes.TryPushBack({2, 0, EPixelFormat::R32G32_FLOAT, offsetof(FBasePassVertex, UV)}) ||
         !Desc.VertexAttributes.TryPushBack({3, 0, EPixelFormat::R32G32B32_FLOAT, offsetof(FBasePassVertex, Normal)}) ||
+        !Desc.VertexAttributes.TryPushBack({4, 0, EPixelFormat::R32G32B32A32_FLOAT, offsetof(FBasePassVertex, Tangent)}) ||
         !Desc.BindGroupLayouts.TryPushBack(&ViewLayout) || !Desc.BindGroupLayouts.TryPushBack(&MaterialLayout))
     {
         return {};

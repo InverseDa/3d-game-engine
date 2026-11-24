@@ -19,7 +19,12 @@ inline constexpr uint32 ShadowSamplerBinding = 2;
 inline constexpr uint32 BasePassMaterialSet = 1;
 inline constexpr uint32 MaterialUniformsBinding = 0;
 inline constexpr uint32 BaseColorTextureBinding = 1;
-inline constexpr uint32 MaterialSamplerBinding = 2;
+inline constexpr uint32 MetallicRoughnessTextureBinding = 2;
+inline constexpr uint32 NormalTextureBinding = 3;
+inline constexpr uint32 OcclusionTextureBinding = 4;
+inline constexpr uint32 EmissiveTextureBinding = 5;
+inline constexpr uint32 MaterialSamplerBinding = 6;
+inline constexpr uint32 MaterialTextureSlotCount = 5;
 
 inline constexpr uint32 PostProcessSet = 0;
 inline constexpr uint32 PostProcessSceneColorBinding = 0;
@@ -51,17 +56,23 @@ static_assert(std::is_trivially_copyable<FViewUniforms>::value);
 // Mirrors Engine/Shaders/Contracts/MaterialBindings.lsi (Set 1, Binding 0).
 struct alignas(16) FMaterialUniforms
 {
-    Math::Vector4f BaseColorFactor{1.0f, 1.0f, 1.0f, 1.0f};
+    Math::Vector4f BaseColorFactor{1.0f, 1.0f, 1.0f, 0.0f}; // xyz: BaseColor, w: bHasNormalTexture (1.0 or 0.0)
+    Math::Vector4f PBRFactors{0.0f, 1.0f, 1.0f, 1.0f};      // x: Metallic, y: Roughness, z: NormalScale, w: OcclusionStrength
+    Math::Vector4f EmissiveFactor{0.0f, 0.0f, 0.0f, 0.0f};  // xyz: EmissiveFactor, w: reserved
 };
 
-static_assert(sizeof(FMaterialUniforms) == 16, "FMaterialUniforms must match MaterialBindings.lsi (16 bytes)");
+static_assert(sizeof(FMaterialUniforms) == 48, "FMaterialUniforms must match MaterialBindings.lsi (48 bytes)");
+static_assert(offsetof(FMaterialUniforms, PBRFactors) == 16);
+static_assert(offsetof(FMaterialUniforms, EmissiveFactor) == 32);
 static_assert(std::is_trivially_copyable<FMaterialUniforms>::value);
 
 // Mirrors Engine/Shaders/Contracts/ObjectConstants.lsi (Push Constant, 112 bytes <= 128B).
 struct alignas(16) FObjectConstants
 {
     Math::Matrix4f LocalToWorld = Math::Matrix4f::Identity();
-    Math::Vector4f NormalToWorldRows[3]{}; // NormalToWorldRows[0].w = bHasNormals (1.0 or 0.0)
+    // NormalToWorldRows[0].w = bHasNormals (1.0 or 0.0)
+    // NormalToWorldRows[1].w = bHasTangents (1.0 or 0.0)
+    Math::Vector4f NormalToWorldRows[3]{};
 };
 
 static_assert(sizeof(FObjectConstants) == 112, "FObjectConstants must match ObjectConstants.lsi (112 bytes)");

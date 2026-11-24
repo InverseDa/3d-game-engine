@@ -9,6 +9,7 @@ class FRHIDevice;
 class FRHIBindGroupLayout;
 struct FMeshAssetData;
 struct FMaterialAssetData;
+struct FMaterialTextureSet;
 struct FCpuTextureAsset;
 
 struct FBasePassVertex
@@ -17,9 +18,18 @@ struct FBasePassVertex
     Math::Vector3f Color;
     Math::Vector2f UV;
     Math::Vector3f Normal;
+    Math::Vector4f Tangent;
 };
 
+static_assert(sizeof(FBasePassVertex) == 60, "FBasePassVertex must be tightly packed (60 bytes)");
 static_assert(std::is_standard_layout<FBasePassVertex>::value && std::is_trivially_copyable<FBasePassVertex>::value);
+
+enum class ETextureUploadSemantic : uint8
+{
+    SRGBColor = 0,
+    LinearData = 1,
+    LinearNormal = 2,
+};
 
 enum class ETextureUploadResult : uint8
 {
@@ -40,7 +50,7 @@ enum class ETextureUploadResult : uint8
 
 RENDERER_API const char* DescribeTextureUploadResult(ETextureUploadResult Result) noexcept;
 RENDERER_API FRHIBindGroupLayout* CreateBasePassMaterialLayout(FRHIDevice& Device) noexcept;
-RENDERER_API bool BuildSrgbMipmapChain(uint32 Width, uint32 Height, Span<const uint8> Level0Pixels, Array<uint8>& OutPackedMips, Array<uint64>& OutMipOffsets) noexcept;
+RENDERER_API bool BuildTextureMipmapChain(uint32 Width, uint32 Height, Span<const uint8> Level0Pixels, ETextureUploadSemantic Semantic, Array<uint8>& OutPackedMips, Array<uint64>& OutMipOffsets) noexcept;
 
 // Owns a scene's GPU texture cache and sampler. The device and layout
 // outlive the provider. Drain submitted frames then release registry objects
@@ -59,7 +69,7 @@ public:
 
     static FMeshAsset* CreateMesh(void* Context, const FMeshAssetData& Data) noexcept;
     static void DestroyMesh(void* Context, void* Object) noexcept;
-    static FMaterialAsset* CreateMaterial(void* Context, const FMaterialAssetData& Data, const FCpuTextureAsset* Texture) noexcept;
+    static FMaterialAsset* CreateMaterial(void* Context, const FMaterialAssetData& Data, const FMaterialTextureSet& Textures) noexcept;
     static void DestroyMaterial(void* Context, void* Object) noexcept;
 
 private:

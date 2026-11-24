@@ -180,6 +180,10 @@ int RunTexturedMeshContractTests()
     FMaterialAsset& Material = Fixture.MaterialAssets[0];
     Material.bRequiresUV = true;
     Material.BaseColorTexture = reinterpret_cast<FRHITexture*>(static_cast<std::uintptr_t>(0x4100));
+    Material.MetallicRoughnessTexture = reinterpret_cast<FRHITexture*>(static_cast<std::uintptr_t>(0x4110));
+    Material.NormalTexture = reinterpret_cast<FRHITexture*>(static_cast<std::uintptr_t>(0x4120));
+    Material.OcclusionTexture = reinterpret_cast<FRHITexture*>(static_cast<std::uintptr_t>(0x4130));
+    Material.EmissiveTexture = reinterpret_cast<FRHITexture*>(static_cast<std::uintptr_t>(0x4140));
     Material.MaterialBindGroup = reinterpret_cast<FRHIBindGroup*>(static_cast<std::uintptr_t>(0x4200));
     FTransform Outside;
     Outside.Translation = Math::Vector3f(1000.0f, 0.0f, 0.0f);

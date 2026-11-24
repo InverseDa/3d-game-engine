@@ -35,7 +35,7 @@ try {
 
 ## Win64 验收
 
-初始场景有两个主相机可见网格。在 RTX 4070 Ti（Vulkan 1.4.341、1280×720）上启用 HDR `SceneColor`、`ACESFit` ToneMapping 与 3×3 PCF 软阴影后，两个地面取样点分别测得 RGB `(0,0,0)`（本影）和 `(139,146,149)`（受光处），贴图表面呈三线性/各向异性平滑过滤且阴影边缘柔化。移动屏幕外立柱后两点亮暗互换，相机移动及窗口变化后一致。
+初始场景有两个主相机可见网格。在 RTX 4070 Ti（Vulkan 1.4.341、1280×720）上启用 Cook-Torrance GGX PBR（含轻量半球环境填充）、HDR `SceneColor`、`ACESFit` ToneMapping 与 3×3 PCF 软阴影后，两个地面取样点分别测得 RGB `(28,31,32)`（本影）和 `(83,89,91)`（受光处），贴图表面呈三线性/各向异性平滑过滤且阴影边缘柔化。移动屏幕外立柱后两点亮暗互换，相机移动及窗口变化后一致。
 
 RFG 依次执行 `ShadowDepth → BasePass → PostProcessPass`。每个在途帧槽有独立的 1024×1024 深度图，使用硬件比较采样器（`SamplerComparisonState` + `SampleCmpLevelZero`）执行 3×3 PCF 软阴影过滤与固定接收深度偏移。图形验收进程正常退出，Vulkan 验证错误为零。
 

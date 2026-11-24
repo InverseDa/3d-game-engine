@@ -2203,7 +2203,7 @@ struct FScenePipelineFixture
             return false;
         }
         Mesh = LE::FRenderAssetProvider::CreateMesh(&Provider, Geometry);
-        Material = LE::FRenderAssetProvider::CreateMaterial(&Provider, MaterialData, &Texture);
+        Material = LE::FRenderAssetProvider::CreateMaterial(&Provider, MaterialData, LE::FMaterialTextureSet{&Texture});
         Primitive.PrimitiveId = {1, 1};
         Primitive.Mesh = Mesh;
         Primitive.Material = Material;

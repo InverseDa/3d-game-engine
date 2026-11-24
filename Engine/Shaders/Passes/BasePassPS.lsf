@@ -12,17 +12,45 @@ struct PSInput
     [[vk::location(1)]] float2 UV : TEXCOORD0;
     [[vk::location(2)]] float3 WorldNormal : NORMAL0;
     [[vk::location(3)]] float3 WorldPosition : TEXCOORD1;
+    [[vk::location(4)]] float4 WorldTangent : TANGENT0;
 };
 
 float4 MainPS(PSInput Input) : SV_Target0
 {
     const float3 SampledColor = BaseColorTexture.Sample(MaterialSampler, Input.UV).rgb;
+    const float4 SampledMR = MetallicRoughnessTexture.Sample(MaterialSampler, Input.UV);
+    const float3 SampledNormal = NormalTexture.Sample(MaterialSampler, Input.UV).rgb;
+    const float SampledOcclusion = OcclusionTexture.Sample(MaterialSampler, Input.UV).r;
+    const float3 SampledEmissive = EmissiveTexture.Sample(MaterialSampler, Input.UV).rgb;
 
     FSurfaceData Surface;
     Surface.WorldPosition = Input.WorldPosition;
     Surface.BaseColor = Input.Color * MaterialUniforms.BaseColorFactor.rgb * SampledColor;
+    Surface.Metallic = MaterialUniforms.PBRFactors.x * SampledMR.b;
+    Surface.Roughness = MaterialUniforms.PBRFactors.y * SampledMR.g;
+    Surface.Occlusion = SampledOcclusion;
+    Surface.OcclusionStrength = MaterialUniforms.PBRFactors.w;
+    Surface.Emissive = MaterialUniforms.EmissiveFactor.rgb * SampledEmissive;
     Surface.bReceivesLighting = ObjectConstants.NormalToWorldRow0.w != 0.0;
     Surface.bHasValidNormal = TryNormalizeSafe(Input.WorldNormal, Surface.WorldNormal);
+
+    if (Surface.bHasValidNormal)
+    {
+        const bool bHasTangents = ObjectConstants.NormalToWorldRow1.w != 0.0;
+        const bool bHasNormalTexture = MaterialUniforms.BaseColorFactor.w != 0.0;
+        Surface.WorldNormal = ApplyNormalMap(
+            Surface.WorldNormal,
+            Input.WorldTangent,
+            SampledNormal,
+            MaterialUniforms.PBRFactors.z,
+            bHasTangents,
+            bHasNormalTexture);
+    }
+
+    if (!TryNormalizeSafe(ViewUniforms.CameraWorldPosition.xyz - Input.WorldPosition, Surface.ViewDirection))
+    {
+        Surface.ViewDirection = float3(0.0, 0.0, 1.0);
+    }
 
     FDirectionalLightData Light;
     Light.DirectionToLight = ViewUniforms.LightDirectionAndEnabled.xyz;
@@ -39,6 +67,6 @@ float4 MainPS(PSInput Input) : SV_Target0
         ViewUniforms.ShadowWorldToLightRow3,
         ViewUniforms.ShadowParams);
 
-    const float3 LinearRadiance = EvaluateDirectionalLambert(Surface, Light, ShadowVisibility);
+    const float3 LinearRadiance = EvaluateDirectionalPBR(Surface, Light, ShadowVisibility);
     return float4(LinearRadiance, 1.0);
 }

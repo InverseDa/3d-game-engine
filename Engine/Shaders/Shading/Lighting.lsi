@@ -2,6 +2,7 @@
 #define LE_SHADER_SHADING_LIGHTING_LSI
 
 #include "Surface.lsi"
+#include "PBR.lsi"
 
 struct FDirectionalLightData
 {
@@ -10,18 +11,55 @@ struct FDirectionalLightData
     bool bEnabled;
 };
 
-float3 EvaluateDirectionalLambert(FSurfaceData Surface, FDirectionalLightData Light, float ShadowVisibility)
+float3 EvaluateDirectionalPBR(FSurfaceData Surface, FDirectionalLightData Light, float ShadowVisibility)
 {
     if (!Light.bEnabled || !Surface.bReceivesLighting)
     {
-        return Surface.BaseColor;
+        return Surface.BaseColor + Surface.Emissive;
     }
     if (!Surface.bHasValidNormal)
     {
-        return float3(0.0, 0.0, 0.0);
+        return Surface.Emissive;
     }
-    const float NdotL = saturate(dot(Surface.WorldNormal, Light.DirectionToLight));
-    return Surface.BaseColor * Light.Radiance * (NdotL * ShadowVisibility);
+    if (max(Light.Radiance.r, max(Light.Radiance.g, Light.Radiance.b)) <= 0.0)
+    {
+        return Surface.Emissive;
+    }
+
+    const float3 N = Surface.WorldNormal;
+    const float3 V = Surface.ViewDirection;
+    const float3 L = Light.DirectionToLight;
+    const float Roughness = clamp(Surface.Roughness, 0.045, 1.0);
+    const float Alpha = Roughness * Roughness;
+    const float Metallic = saturate(Surface.Metallic);
+    const float3 F0 = lerp(float3(0.04, 0.04, 0.04), Surface.BaseColor, Metallic);
+    const float3 DiffuseColor = Surface.BaseColor * (1.0 - Metallic);
+
+    const float NdotL = saturate(dot(N, L));
+    const float NdotV = max(dot(N, V), 1e-4);
+
+    float3 Direct = float3(0.0, 0.0, 0.0);
+    if (NdotL > 0.0 && ShadowVisibility > 0.0)
+    {
+        float3 H;
+        if (TryNormalizeSafe(V + L, H))
+        {
+            const float NdotH = saturate(dot(N, H));
+            const float VdotH = saturate(dot(V, H));
+            const float D = D_GGX(NdotH, Alpha);
+            const float Vis = V_SmithGGXCorrelated(NdotV, NdotL, Alpha);
+            const float3 F = F_Schlick(VdotH, F0);
+            const float3 Diffuse = (1.0 - F) * DiffuseColor * (1.0 / LE_PI);
+            const float3 Specular = (D * Vis) * F;
+            Direct = (Diffuse + Specular) * Light.Radiance * (NdotL * ShadowVisibility);
+        }
+    }
+
+    const float AO = lerp(1.0, saturate(Surface.Occlusion), saturate(Surface.OcclusionStrength));
+    const float HemiWeight = N.y * 0.5 + 0.5;
+    const float3 AmbientRadiance = Light.Radiance * lerp(0.025, 0.06, HemiWeight);
+    const float3 Ambient = AmbientRadiance * (DiffuseColor + F0 * (0.5 - 0.25 * Roughness)) * AO;
+    return Direct + Ambient + Surface.Emissive;
 }
 
 #endif

@@ -149,14 +149,24 @@ Test("glTF converts static geometry, preserves explicit IDs and only publishes c
     const firstGeneration = initial.contentRoot!;
     const firstBytes = await TreeHashes(firstGeneration);
     const readAsset = (name: string) => Fs.readFile(Path.join(firstGeneration, "Assets", name));
-    const mesh = Payload(await readAsset("Meshes/Tint.leasset"), 3);
-    Assert.deepEqual([mesh.readUInt32LE(0), mesh.readUInt32LE(4), mesh.readUInt32LE(8)], [3, 3, 1]);
+    const mesh = Payload(await readAsset("Meshes/Tint.leasset"), 4);
+    Assert.deepEqual([mesh.readUInt32LE(0), mesh.readUInt32LE(4), mesh.readUInt32LE(8)], [3, 3, 3]);
     Assert.deepEqual(Array.from({ length: 9 }, (_, i) => mesh.readFloatLE(12 + i * 4) || 0), [-1, 0, 2, -3, 0, -1, -1, 2, 2]);
     Assert.deepEqual(Array.from({ length: 6 }, (_, i) => mesh.readFloatLE(48 + i * 4)), [0, 0, 1, 0, 0, 1]);
     Assert.deepEqual(Array.from({ length: 9 }, (_, i) => mesh.readFloatLE(72 + i * 4) || 0), [0, 0, -1, 0, 0, -1, 0, 0, -1]);
-    Assert.deepEqual(Array.from({ length: 3 }, (_, i) => mesh.readUInt32LE(108 + i * 4)), [0, 1, 2]);
-    const material = Payload(await readAsset("Materials/Tint.leasset"), 2);
-    Assert.deepEqual([0, 4, 8].map(offset => material.readFloatLE(offset)), [0.75, 0.5, 0.25]);
+    for (let v = 0; v < 3; ++v) {
+        const tx = mesh.readFloatLE(108 + v * 16);
+        const ty = mesh.readFloatLE(108 + v * 16 + 4);
+        const tz = mesh.readFloatLE(108 + v * 16 + 8);
+        const tw = mesh.readFloatLE(108 + v * 16 + 12);
+        Assert.ok(Math.abs(tx * tx + ty * ty + tz * tz - 1) < 1e-4);
+        Assert.ok(tw === 1 || tw === -1);
+    }
+    Assert.deepEqual(Array.from({ length: 3 }, (_, i) => mesh.readUInt32LE(156 + i * 4)), [0, 1, 2]);
+    const material = Payload(await readAsset("Materials/Tint.leasset"), 3);
+    Assert.equal(material.readUInt32LE(0), 0b00101);
+    Assert.deepEqual([4, 8, 12].map(offset => material.readFloatLE(offset)), [0.75, 0.5, 0.25]);
+    Assert.deepEqual([16, 20, 24, 28].map(offset => material.readFloatLE(offset)), [1, 1, 1, 1]);
     Assert.deepEqual([...Payload(await readAsset("Textures/Corners.leasset"), 1).subarray(8)], fixture.pixels);
     Payload(await readAsset("Materials/Solid.leasset"), 1);
     const savedScene = JSON.parse(await Fs.readFile(Path.join(firstGeneration, "Scene.json"), "utf8"));
@@ -256,4 +266,11 @@ Test("glTF converts static geometry, preserves explicit IDs and only publishes c
     Assert.equal(stale.status, 1, stale.stdout + stale.stderr);
     Assert.equal(await Fs.readFile(pointer, "utf8"), acceptedPointer);
     Assert.equal(await Fs.readFile(authorScene, "utf8"), authorBytes);
+
+    const lanternCheck = await RunGltfImport("check", {
+        assetImport,
+        sceneTool,
+        manifest: Path.join(Root, "Engine/Content/Examples/Lantern/Import.json"),
+    });
+    Assert.equal(lanternCheck.ok, true);
 });

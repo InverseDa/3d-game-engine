@@ -41,4 +41,24 @@ inline float Round(float Value) noexcept
     return std::round(Value);
 }
 
+inline float Abs(float Value) noexcept
+{
+    return std::fabs(Value);
+}
+
+inline double Abs(double Value) noexcept
+{
+    return std::fabs(Value);
+}
+
+inline float Sqrt(float Value) noexcept
+{
+    return std::sqrt(Value);
+}
+
+inline double Sqrt(double Value) noexcept
+{
+    return std::sqrt(Value);
+}
+
 } // namespace LE::Math

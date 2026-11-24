@@ -24,6 +24,7 @@ struct FMeshAsset
     FRenderBounds LocalBounds;
     bool bHasUV = false;
     bool bHasNormals = false;
+    bool bHasTangents = false;
 
     bool HasValidGeometry() const noexcept
     {
@@ -39,11 +40,28 @@ struct FMaterialAsset
     Math::Vector4f BaseColor{1.0f};
     FRHIBuffer* MaterialUniformBuffer = nullptr;
     FRHITexture* BaseColorTexture = nullptr;
+    FRHITexture* MetallicRoughnessTexture = nullptr;
+    FRHITexture* NormalTexture = nullptr;
+    FRHITexture* OcclusionTexture = nullptr;
+    FRHITexture* EmissiveTexture = nullptr;
     FRHIBindGroup* MaterialBindGroup = nullptr;
     bool bRequiresUV = false;
 
     bool HasColorTexture() const noexcept { return BaseColorTexture != nullptr; }
-    bool HasConsistentTextureBinding() const noexcept { return HasColorTexture() == (MaterialBindGroup != nullptr); }
+    bool HasAnyTexture() const noexcept
+    {
+        return BaseColorTexture != nullptr || MetallicRoughnessTexture != nullptr || NormalTexture != nullptr ||
+               OcclusionTexture != nullptr || EmissiveTexture != nullptr;
+    }
+    bool HasAllTextures() const noexcept
+    {
+        return BaseColorTexture != nullptr && MetallicRoughnessTexture != nullptr && NormalTexture != nullptr &&
+               OcclusionTexture != nullptr && EmissiveTexture != nullptr;
+    }
+    bool HasConsistentTextureBinding() const noexcept
+    {
+        return MaterialBindGroup != nullptr ? HasAllTextures() : !HasAnyTexture();
+    }
 };
 
 } // namespace LE

@@ -298,10 +298,24 @@ struct FMeshAccessors
 {
     const cgltf_accessor* Positions = nullptr;
     const cgltf_accessor* Normals = nullptr;
-    const cgltf_accessor* Uvs = nullptr;
+    const cgltf_accessor* UVs = nullptr;
+    const cgltf_accessor* Tangents = nullptr;
     const cgltf_accessor* Indices = nullptr;
     bool bIgnoredAttributes = false;
 };
+
+bool MaterialUsesAnyTexture(const cgltf_material* Material) noexcept
+{
+    if (Material == nullptr)
+    {
+        return false;
+    }
+    return Material->pbr_metallic_roughness.base_color_texture.texture != nullptr ||
+           Material->pbr_metallic_roughness.metallic_roughness_texture.texture != nullptr ||
+           Material->normal_texture.texture != nullptr ||
+           Material->occlusion_texture.texture != nullptr ||
+           Material->emissive_texture.texture != nullptr;
+}
 
 bool ReadMeshAccessors(const cgltf_primitive& Primitive, bool bTextured, FMeshAccessors& Out) noexcept
 {
@@ -325,7 +339,11 @@ bool ReadMeshAccessors(const cgltf_primitive& Primitive, bool bTextured, FMeshAc
         }
         else if (Attribute.type == cgltf_attribute_type_texcoord && Attribute.index == 0)
         {
-            Destination = &Out.Uvs;
+            Destination = &Out.UVs;
+        }
+        else if (Attribute.type == cgltf_attribute_type_tangent)
+        {
+            Destination = &Out.Tangents;
         }
         if (Destination == nullptr)
         {
@@ -341,8 +359,10 @@ bool ReadMeshAccessors(const cgltf_primitive& Primitive, bool bTextured, FMeshAc
         }
     }
     Out.Indices = Primitive.indices;
-    return Out.Positions != nullptr && Out.Normals != nullptr && (!bTextured || Out.Uvs != nullptr) &&
-        Out.Normals->count == Out.Positions->count && (Out.Uvs == nullptr || Out.Uvs->count == Out.Positions->count) &&
+    return Out.Positions != nullptr && Out.Normals != nullptr && (!bTextured || Out.UVs != nullptr) &&
+        Out.Normals->count == Out.Positions->count &&
+        (Out.UVs == nullptr || Out.UVs->count == Out.Positions->count) &&
+        (Out.Tangents == nullptr || Out.Tangents->count == Out.Positions->count) &&
         Out.Indices->count % 3 == 0;
 }
 
@@ -419,12 +439,136 @@ bool NormalizeNormal(Math::Vector3f& Normal) noexcept
     const double X = Normal[0];
     const double Y = Normal[1];
     const double Z = Normal[2];
-    const double Length = std::sqrt(X * X + Y * Y + Z * Z);
-    if (!std::isfinite(Length) || Length == 0.0)
+    const double Length = Math::Sqrt(X * X + Y * Y + Z * Z);
+    if (!Math::IsFinite(Length) || Length == 0.0)
     {
         return false;
     }
     Normal = Math::Vector3f{static_cast<float>(X / Length), static_cast<float>(Y / Length), static_cast<float>(Z / Length)};
+    return true;
+}
+
+Math::Vector3f BuildFallbackTangent(const Math::Vector3f& Normal) noexcept
+{
+    const Math::Vector3f Axis = Math::Abs(Normal[0]) < 0.9f ? Math::Vector3f{1.0f, 0.0f, 0.0f} : Math::Vector3f{0.0f, 1.0f, 0.0f};
+    const double Dot = static_cast<double>(Axis[0]) * Normal[0] + static_cast<double>(Axis[1]) * Normal[1] + static_cast<double>(Axis[2]) * Normal[2];
+    Math::Vector3f Ortho{
+        static_cast<float>(Axis[0] - Dot * Normal[0]),
+        static_cast<float>(Axis[1] - Dot * Normal[1]),
+        static_cast<float>(Axis[2] - Dot * Normal[2]),
+    };
+    static_cast<void>(NormalizeNormal(Ortho));
+    return Ortho;
+}
+
+bool OrthogonalizeTangent(const Math::Vector3f& Normal, const Math::Vector3f& RawTangent, const float Sign, Math::Vector4f& Out) noexcept
+{
+    if (!IsFiniteVector(RawTangent) || (Sign != 1.0f && Sign != -1.0f))
+    {
+        return false;
+    }
+    const double RawLenSq = static_cast<double>(RawTangent[0]) * RawTangent[0] + static_cast<double>(RawTangent[1]) * RawTangent[1] + static_cast<double>(RawTangent[2]) * RawTangent[2];
+    if (!Math::IsFinite(RawLenSq) || RawLenSq <= 1e-12)
+    {
+        return false;
+    }
+    const double Dot = static_cast<double>(RawTangent[0]) * Normal[0] + static_cast<double>(RawTangent[1]) * Normal[1] + static_cast<double>(RawTangent[2]) * Normal[2];
+    Math::Vector3f Ortho{
+        static_cast<float>(RawTangent[0] - Dot * Normal[0]),
+        static_cast<float>(RawTangent[1] - Dot * Normal[1]),
+        static_cast<float>(RawTangent[2] - Dot * Normal[2]),
+    };
+    if (!NormalizeNormal(Ortho))
+    {
+        Ortho = BuildFallbackTangent(Normal);
+    }
+    Out = Math::Vector4f{Ortho[0], Ortho[1], Ortho[2], Sign};
+    return IsValidAssetMeshTangent(Out);
+}
+
+bool GenerateTangentsFromUVs(const Span<const Math::Vector3f> Positions, const Span<const Math::Vector3f> Normals,
+    const Span<const Math::Vector2f> UVs, const Span<const uint32> Indices, Array<Math::Vector4f>& OutTangents) noexcept
+{
+    const std::size_t VertexCount = Positions.Size();
+    Array<Math::Vector3f> Tan1;
+    Array<Math::Vector3f> Tan2;
+    if (!Tan1.TryResize(VertexCount, Math::Vector3f{0.0f}) || !Tan2.TryResize(VertexCount, Math::Vector3f{0.0f}) ||
+        !OutTangents.TryResize(VertexCount))
+    {
+        return false;
+    }
+    for (std::size_t Tri = 0; Tri + 2 < Indices.Size(); Tri += 3)
+    {
+        const uint32 I0 = Indices[Tri + 0];
+        const uint32 I1 = Indices[Tri + 1];
+        const uint32 I2 = Indices[Tri + 2];
+        const Math::Vector3f& P0 = Positions[I0];
+        const Math::Vector3f& P1 = Positions[I1];
+        const Math::Vector3f& P2 = Positions[I2];
+        const Math::Vector2f& UV0 = UVs[I0];
+        const Math::Vector2f& UV1 = UVs[I1];
+        const Math::Vector2f& UV2 = UVs[I2];
+        const double X1 = static_cast<double>(P1[0]) - P0[0];
+        const double Y1 = static_cast<double>(P1[1]) - P0[1];
+        const double Z1 = static_cast<double>(P1[2]) - P0[2];
+        const double X2 = static_cast<double>(P2[0]) - P0[0];
+        const double Y2 = static_cast<double>(P2[1]) - P0[1];
+        const double Z2 = static_cast<double>(P2[2]) - P0[2];
+        const double S1 = static_cast<double>(UV1[0]) - UV0[0];
+        const double T1 = static_cast<double>(UV1[1]) - UV0[1];
+        const double S2 = static_cast<double>(UV2[0]) - UV0[0];
+        const double T2 = static_cast<double>(UV2[1]) - UV0[1];
+        const double Det = S1 * T2 - S2 * T1;
+        if (!Math::IsFinite(Det) || Math::Abs(Det) <= 1e-12)
+        {
+            continue;
+        }
+        const double InvDet = 1.0 / Det;
+        const Math::Vector3f SDir{
+            static_cast<float>((T2 * X1 - T1 * X2) * InvDet),
+            static_cast<float>((T2 * Y1 - T1 * Y2) * InvDet),
+            static_cast<float>((T2 * Z1 - T1 * Z2) * InvDet),
+        };
+        const Math::Vector3f TDir{
+            static_cast<float>((S1 * X2 - S2 * X1) * InvDet),
+            static_cast<float>((S1 * Y2 - S2 * Y1) * InvDet),
+            static_cast<float>((S1 * Z2 - S2 * Z1) * InvDet),
+        };
+        for (const uint32 Corner : {I0, I1, I2})
+        {
+            for (std::size_t Axis = 0; Axis < 3; ++Axis)
+            {
+                Tan1[Corner][Axis] += SDir[Axis];
+                Tan2[Corner][Axis] += TDir[Axis];
+            }
+        }
+    }
+    for (std::size_t Vertex = 0; Vertex < VertexCount; ++Vertex)
+    {
+        const Math::Vector3f& N = Normals[Vertex];
+        const Math::Vector3f& T = Tan1[Vertex];
+        const Math::Vector3f& B = Tan2[Vertex];
+        const double Dot = static_cast<double>(N[0]) * T[0] + static_cast<double>(N[1]) * T[1] + static_cast<double>(N[2]) * T[2];
+        Math::Vector3f Ortho{
+            static_cast<float>(T[0] - Dot * N[0]),
+            static_cast<float>(T[1] - Dot * N[1]),
+            static_cast<float>(T[2] - Dot * N[2]),
+        };
+        float Handedness = 1.0f;
+        if (NormalizeNormal(Ortho))
+        {
+            const double CrossX = static_cast<double>(N[1]) * Ortho[2] - static_cast<double>(N[2]) * Ortho[1];
+            const double CrossY = static_cast<double>(N[2]) * Ortho[0] - static_cast<double>(N[0]) * Ortho[2];
+            const double CrossZ = static_cast<double>(N[0]) * Ortho[1] - static_cast<double>(N[1]) * Ortho[0];
+            const double HandedDot = CrossX * B[0] + CrossY * B[1] + CrossZ * B[2];
+            Handedness = HandedDot < 0.0 ? -1.0f : 1.0f;
+        }
+        else
+        {
+            Ortho = BuildFallbackTangent(N);
+        }
+        OutTangents[Vertex] = Math::Vector4f{Ortho[0], Ortho[1], Ortho[2], Handedness};
+    }
     return true;
 }
 
@@ -751,45 +895,77 @@ bool FGltfSource::FState::CollectMaterial(uint32 Index, FGltfDiagnostic& Diagnos
     {
         return Fail(Diagnostic, RelativeFile, Selector.Text, "unsupported_material", "only core opaque materials are supported");
     }
-    const auto& Pbr = Source.pbr_metallic_roughness;
-    for (float Channel : Pbr.base_color_factor)
+    const auto& PBR = Source.pbr_metallic_roughness;
+    for (float Channel : PBR.base_color_factor)
     {
-        if (!std::isfinite(Channel) || Channel < 0.0f || Channel > 1.0f)
+        if (!Math::IsFinite(Channel) || Channel < 0.0f || Channel > 1.0f)
         {
             return Fail(Diagnostic, RelativeFile, Selector.Text, "invalid_color", "Base Color factors must be finite and in [0,1]");
         }
     }
+    if (!Math::IsFinite(PBR.metallic_factor) || PBR.metallic_factor < 0.0f || PBR.metallic_factor > 1.0f ||
+        !Math::IsFinite(PBR.roughness_factor) || PBR.roughness_factor < 0.0f || PBR.roughness_factor > 1.0f)
+    {
+        return Fail(Diagnostic, RelativeFile, Selector.Text, "invalid_pbr_factor", "Metallic and Roughness factors must be finite and in [0,1]");
+    }
+    for (float Channel : Source.emissive_factor)
+    {
+        if (!Math::IsFinite(Channel) || Channel < 0.0f)
+        {
+            return Fail(Diagnostic, RelativeFile, Selector.Text, "invalid_emissive", "Emissive factors must be finite and non-negative");
+        }
+    }
+    if (Source.normal_texture.texture != nullptr && (!Math::IsFinite(Source.normal_texture.scale) || Source.normal_texture.scale < 0.0f))
+    {
+        return Fail(Diagnostic, RelativeFile, Selector.Text, "invalid_normal_scale", "Normal texture scale must be finite and non-negative");
+    }
+    if (Source.occlusion_texture.texture != nullptr && (!Math::IsFinite(Source.occlusion_texture.scale) || Source.occlusion_texture.scale < 0.0f || Source.occlusion_texture.scale > 1.0f))
+    {
+        return Fail(Diagnostic, RelativeFile, Selector.Text, "invalid_occlusion_strength", "Occlusion texture strength must be finite and in [0,1]");
+    }
+
     FGltfMaterial Entry;
     Entry.Index = Index;
-    const auto& Color = Pbr.base_color_texture;
-    if (const auto* Texture = Color.texture)
-    {
-        if (Color.texcoord != 0 || Color.has_transform || Texture->image == nullptr ||
+    bool bSamplerApproximated = false;
+    auto CollectTextureBinding = [&](const cgltf_texture_view& View, uint32& OutImage) noexcept -> bool {
+        const auto* Texture = View.texture;
+        if (Texture == nullptr)
+        {
+            return true;
+        }
+        if (View.texcoord != 0 || View.has_transform || Texture->image == nullptr ||
             Texture->extensions_count != 0 || Texture->has_basisu || Texture->has_webp)
         {
             return Fail(Diagnostic, RelativeFile, Selector.Text, "unsupported_texture_binding",
-                "the Base Color input requires a core PNG texture on TEXCOORD_0");
+                "material textures require core PNG images on TEXCOORD_0 without texture transforms");
         }
-        Entry.Image = SourceIndex(Texture->image, Data->images);
-        if (!CollectImage(Entry.Image, Diagnostic))
+        OutImage = SourceIndex(Texture->image, Data->images);
+        if (!CollectImage(OutImage, Diagnostic))
         {
             return false;
         }
         const auto* const Sampler = Texture->sampler;
-        if ((Sampler == nullptr || Sampler->mag_filter != cgltf_filter_type_nearest ||
-            Sampler->min_filter != cgltf_filter_type_nearest || Sampler->wrap_s != cgltf_wrap_mode_clamp_to_edge ||
-            Sampler->wrap_t != cgltf_wrap_mode_clamp_to_edge) &&
-            !Warn(Selector.Text, "sampler_approximation", "preview uses nearest, clamp-to-edge and mip 0", Diagnostic))
+        if (Sampler == nullptr || Sampler->wrap_s != cgltf_wrap_mode_clamp_to_edge || Sampler->wrap_t != cgltf_wrap_mode_clamp_to_edge)
         {
-            return false;
+            bSamplerApproximated = true;
         }
+        return true;
+    };
+    if (!CollectTextureBinding(PBR.base_color_texture, Entry.BaseColorImage) ||
+        !CollectTextureBinding(PBR.metallic_roughness_texture, Entry.MetallicRoughnessImage) ||
+        !CollectTextureBinding(Source.normal_texture, Entry.NormalImage) ||
+        !CollectTextureBinding(Source.occlusion_texture, Entry.OcclusionImage) ||
+        !CollectTextureBinding(Source.emissive_texture, Entry.EmissiveImage))
+    {
+        return false;
     }
-    if ((Source.normal_texture.texture != nullptr || Source.occlusion_texture.texture != nullptr ||
-        Source.emissive_texture.texture != nullptr || Source.emissive_factor[0] != 0.0f ||
-        Source.emissive_factor[1] != 0.0f || Source.emissive_factor[2] != 0.0f ||
-        Pbr.metallic_roughness_texture.texture != nullptr || Pbr.metallic_factor != 1.0f ||
-        Pbr.roughness_factor != 1.0f || Source.double_sided) &&
-        !Warn(Selector.Text, "material_approximation", "preview retains opaque Base Color; other PBR channels are unused", Diagnostic))
+    if (bSamplerApproximated &&
+        !Warn(Selector.Text, "sampler_approximation", "preview uses trilinear anisotropic clamp-to-edge sampling", Diagnostic))
+    {
+        return false;
+    }
+    if (Source.double_sided &&
+        !Warn(Selector.Text, "material_approximation", "doubleSided material is rendered as single-sided opaque", Diagnostic))
     {
         return false;
     }
@@ -822,7 +998,7 @@ bool FGltfSource::FState::CollectMesh(uint32 Index, FGltfDiagnostic& Diagnostic)
         {
             return false;
         }
-        const bool bTextured = Primitive.material != nullptr && Primitive.material->pbr_metallic_roughness.base_color_texture.texture != nullptr;
+        const bool bTextured = MaterialUsesAnyTexture(Primitive.material);
         FMeshAccessors Accessors;
         if (!ReadMeshAccessors(Primitive, bTextured, Accessors))
         {
@@ -831,13 +1007,14 @@ bool FGltfSource::FState::CollectMesh(uint32 Index, FGltfDiagnostic& Diagnostic)
         }
         if (!ValidateAccessor(*Accessors.Positions, false, cgltf_type_vec3, 12) ||
             !ValidateAccessor(*Accessors.Normals, false, cgltf_type_vec3, 12) ||
-            (Accessors.Uvs != nullptr && !ValidateAccessor(*Accessors.Uvs, false, cgltf_type_vec2, 8)) ||
+            (Accessors.UVs != nullptr && !ValidateAccessor(*Accessors.UVs, false, cgltf_type_vec2, 8)) ||
+            (Accessors.Tangents != nullptr && !ValidateAccessor(*Accessors.Tangents, false, cgltf_type_vec4, 16)) ||
             !ValidateAccessor(*Accessors.Indices, true, cgltf_type_scalar, IndexSize(Accessors.Indices->component_type)))
         {
             return Fail(Diagnostic, RelativeFile, Selector.Text, "invalid_accessor",
                 "accessor format, alignment, stride, bounds or count is invalid");
         }
-        const cgltf_accessor* Wires[] = {Accessors.Positions, Accessors.Normals, Accessors.Uvs, Accessors.Indices};
+        const cgltf_accessor* Wires[] = {Accessors.Positions, Accessors.Normals, Accessors.UVs, Accessors.Tangents, Accessors.Indices};
         for (const auto* Accessor : Wires)
         {
             if (Accessor != nullptr && !LoadBuffer(*Accessor->buffer_view->buffer, Selector.Text, Diagnostic))
@@ -845,7 +1022,7 @@ bool FGltfSource::FState::CollectMesh(uint32 Index, FGltfDiagnostic& Diagnostic)
                 return false;
             }
         }
-        if (Accessors.bIgnoredAttributes && !Warn(Selector.Text, "ignored_attributes", "only POSITION, NORMAL and TEXCOORD_0 are used", Diagnostic))
+        if (Accessors.bIgnoredAttributes && !Warn(Selector.Text, "ignored_attributes", "only POSITION, NORMAL, TEXCOORD_0 and TANGENT are used", Diagnostic))
         {
             return false;
         }
@@ -908,13 +1085,15 @@ bool FGltfSource::DecodeMesh(uint32 Mesh, uint32 PrimitiveIndex, FMeshAssetData&
     }
     const auto PositionBytes = State->MakeAccessor(*Accessors.Positions, 12);
     const auto NormalBytes = State->MakeAccessor(*Accessors.Normals, 12);
-    const auto UVBytes = Accessors.Uvs != nullptr ? State->MakeAccessor(*Accessors.Uvs, 8) : FAccessorBytes{};
+    const auto UVBytes = Accessors.UVs != nullptr ? State->MakeAccessor(*Accessors.UVs, 8) : FAccessorBytes{};
+    const auto TangentBytes = Accessors.Tangents != nullptr ? State->MakeAccessor(*Accessors.Tangents, 16) : FAccessorBytes{};
     const std::size_t IndexWidth = IndexSize(Accessors.Indices->component_type);
     const auto Indices = State->MakeAccessor(*Accessors.Indices, IndexWidth);
     FMeshAssetData Candidate(Out.Positions.GetAllocator());
     const std::size_t VertexCount = Accessors.Positions->count;
     if (!Candidate.Positions.TryResize(VertexCount) || !Candidate.Normals.TryResize(VertexCount) ||
-        (Accessors.Uvs != nullptr && !Candidate.UVs.TryResize(VertexCount)) ||
+        (Accessors.UVs != nullptr && !Candidate.UVs.TryResize(VertexCount)) ||
+        (Accessors.Tangents != nullptr && !Candidate.Tangents.TryResize(VertexCount)) ||
         !Candidate.Indices.TryResize(Accessors.Indices->count))
     {
         return Fail(Diagnostic, State->RelativeFile, Selector.Text, "out_of_memory", "could not allocate imported mesh geometry");
@@ -929,14 +1108,23 @@ bool FGltfSource::DecodeMesh(uint32 Mesh, uint32 PrimitiveIndex, FMeshAssetData&
         }
         Candidate.Positions[Index] = Position;
         Candidate.Normals[Index] = Normal;
-        if (Accessors.Uvs != nullptr)
+        if (Accessors.UVs != nullptr)
         {
             const Math::Vector2f UV{ReadFloat(UVBytes[Index]), ReadFloat(UVBytes[Index] + 4)};
-            if (!std::isfinite(UV[0]) || !std::isfinite(UV[1]))
+            if (!Math::IsFinite(UV[0]) || !Math::IsFinite(UV[1]))
             {
                 return Fail(Diagnostic, State->RelativeFile, Selector.Text, "invalid_uv", "texture coordinates must be finite");
             }
             Candidate.UVs[Index] = UV;
+        }
+        if (Accessors.Tangents != nullptr)
+        {
+            const Math::Vector3f RawTangent = ReadVector(TangentBytes[Index]);
+            const float Sign = ReadFloat(TangentBytes[Index] + 12);
+            if (!OrthogonalizeTangent(Normal, RawTangent, Sign, Candidate.Tangents[Index]))
+            {
+                return Fail(Diagnostic, State->RelativeFile, Selector.Text, "invalid_tangent", "tangents must be finite nonzero vectors with +/-1 handedness");
+            }
         }
         if (Index == 0)
         {
@@ -965,11 +1153,18 @@ bool FGltfSource::DecodeMesh(uint32 Mesh, uint32 PrimitiveIndex, FMeshAssetData&
         }
         Candidate.Indices[Index] = Value;
     }
+    const bool bNeedsGeneratedTangents = Accessors.Tangents == nullptr && Accessors.UVs != nullptr &&
+                                         Primitive.material != nullptr && Primitive.material->normal_texture.texture != nullptr;
+    if (bNeedsGeneratedTangents &&
+        !GenerateTangentsFromUVs(Candidate.Positions.AsSpan(), Candidate.Normals.AsSpan(), Candidate.UVs.AsSpan(), Candidate.Indices.AsSpan(), Candidate.Tangents))
+    {
+        return Fail(Diagnostic, State->RelativeFile, Selector.Text, "out_of_memory", "could not allocate generated mesh tangents");
+    }
     Out = std::move(Candidate);
     return true;
 }
 
-bool FGltfSource::DecodeMaterial(uint32 Material, FAssetId Texture, FMaterialAssetData& Out, FGltfDiagnostic& Diagnostic) const noexcept
+bool FGltfSource::DecodeMaterial(uint32 Material, const FGltfMaterialTextures& Textures, FMaterialAssetData& Out, FGltfDiagnostic& Diagnostic) const noexcept
 {
     Diagnostic = {};
     const FElementSelector Selector("materials", Material);
@@ -980,23 +1175,48 @@ bool FGltfSource::DecodeMaterial(uint32 Material, FAssetId Texture, FMaterialAss
             "unbound_selector", "material is outside the selected scene");
     }
     FMaterialAssetData Candidate;
+    auto BindTexture = [&](const cgltf_texture* SourceTexture, FAssetId BoundId, FAssetId& Target) noexcept -> bool {
+        if (SourceTexture != nullptr)
+        {
+            if (!BoundId.IsValid())
+            {
+                return Fail(Diagnostic, State->RelativeFile, Selector.Text, "missing_texture_binding", "material texture lacks an asset UUID");
+            }
+            Target = BoundId;
+            return true;
+        }
+        if (BoundId.IsValid())
+        {
+            return Fail(Diagnostic, State->RelativeFile, Selector.Text, "extra_texture_binding", "unused material texture slot received an asset UUID");
+        }
+        return true;
+    };
     if (Material != GltfNoIndex)
     {
-        const auto& Pbr = State->Data->materials[Material].pbr_metallic_roughness;
-        const auto& Factor = Pbr.base_color_factor;
-        Candidate.BaseColor = Math::Vector3f{Factor[0], Factor[1], Factor[2]};
-        if (Pbr.base_color_texture.texture != nullptr)
+        const auto& Source = State->Data->materials[Material];
+        const auto& PBR = Source.pbr_metallic_roughness;
+        Candidate.BaseColor = Math::Vector3f{PBR.base_color_factor[0], PBR.base_color_factor[1], PBR.base_color_factor[2]};
+        Candidate.MetallicFactor = Source.has_pbr_metallic_roughness ? PBR.metallic_factor : 0.0f;
+        Candidate.RoughnessFactor = Source.has_pbr_metallic_roughness ? PBR.roughness_factor : 1.0f;
+        Candidate.NormalScale = Source.normal_texture.texture != nullptr ? Source.normal_texture.scale : 1.0f;
+        Candidate.OcclusionStrength = Source.occlusion_texture.texture != nullptr ? Source.occlusion_texture.scale : 1.0f;
+        Candidate.EmissiveFactor = Math::Vector3f{Source.emissive_factor[0], Source.emissive_factor[1], Source.emissive_factor[2]};
+        if (!BindTexture(PBR.base_color_texture.texture, Textures.BaseColor, Candidate.BaseColorTexture) ||
+            !BindTexture(PBR.metallic_roughness_texture.texture, Textures.MetallicRoughness, Candidate.MetallicRoughnessTexture) ||
+            !BindTexture(Source.normal_texture.texture, Textures.Normal, Candidate.NormalTexture) ||
+            !BindTexture(Source.occlusion_texture.texture, Textures.Occlusion, Candidate.OcclusionTexture) ||
+            !BindTexture(Source.emissive_texture.texture, Textures.Emissive, Candidate.EmissiveTexture))
         {
-            if (!Texture.IsValid())
-            {
-                return Fail(Diagnostic, State->RelativeFile, Selector.Text, "missing_texture_binding", "Base Color texture lacks an asset UUID");
-            }
-            Candidate.BaseColorTexture = Texture;
+            return false;
         }
     }
-    if (Texture.IsValid() && !Candidate.BaseColorTexture.IsValid())
+    else
     {
-        return Fail(Diagnostic, State->RelativeFile, Selector.Text, "extra_texture_binding", "untextured material received a texture UUID");
+        if (Textures.BaseColor.IsValid() || Textures.MetallicRoughness.IsValid() || Textures.Normal.IsValid() ||
+            Textures.Occlusion.IsValid() || Textures.Emissive.IsValid())
+        {
+            return Fail(Diagnostic, State->RelativeFile, Selector.Text, "extra_texture_binding", "default material received a texture UUID");
+        }
     }
     Out = Candidate;
     return true;

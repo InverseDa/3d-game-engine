@@ -182,7 +182,8 @@ public:
             return false;
         }
         const auto& Desc = Destination->GetDesc();
-        const bool bValid = IsBufferToTexture2DCopyValid(Source->GetDesc(), Desc, Offset, MipLevel) && Desc.Format == EPixelFormat::R8G8B8A8_SRGB;
+        const bool bValid = IsBufferToTexture2DCopyValid(Source->GetDesc(), Desc, Offset, MipLevel) &&
+                            (Desc.Format == EPixelFormat::R8G8B8A8_SRGB || Desc.Format == EPixelFormat::R8G8B8A8_UNORM);
         if (!bValid)
         {
             return false;
@@ -190,10 +191,13 @@ public:
         if (MipLevel == 0)
         {
             const auto& SrcBytes = static_cast<FUploadTestBuffer*>(Source)->Bytes;
-            Trace.Uploaded.Resize(SrcBytes.Size());
-            if (!SrcBytes.IsEmpty())
+            if (Trace.Uploaded.IsEmpty())
             {
-                std::memcpy(Trace.Uploaded.Data(), SrcBytes.Data(), SrcBytes.Size());
+                Trace.Uploaded.Resize(SrcBytes.Size());
+                if (!SrcBytes.IsEmpty())
+                {
+                    std::memcpy(Trace.Uploaded.Data(), SrcBytes.Data(), SrcBytes.Size());
+                }
             }
             Trace.bCopyMatched = true;
             if (!Step(3))
@@ -326,10 +330,14 @@ public:
     FRHISwapchain* CreateSwapchain(const FRHISwapchainDesc&) override { return nullptr; }
     FRHIBindGroup* CreateBindGroup(const FRHIBindGroupDesc& Desc) override
     {
-        if (bFailBinding || Desc.Items.Size() != 3 ||
+        if (bFailBinding || Desc.Items.Size() != 7 ||
             Desc.Items[0].Binding != ShaderBindings::MaterialUniformsBinding || Desc.Items[0].Buffer == nullptr || Desc.Items[0].Range != sizeof(FMaterialUniforms) ||
             Desc.Items[1].Binding != ShaderBindings::BaseColorTextureBinding || Desc.Items[1].TextureView == nullptr ||
-            Desc.Items[2].Binding != ShaderBindings::MaterialSamplerBinding || Desc.Items[2].Sampler == nullptr)
+            Desc.Items[2].Binding != ShaderBindings::MetallicRoughnessTextureBinding || Desc.Items[2].TextureView == nullptr ||
+            Desc.Items[3].Binding != ShaderBindings::NormalTextureBinding || Desc.Items[3].TextureView == nullptr ||
+            Desc.Items[4].Binding != ShaderBindings::OcclusionTextureBinding || Desc.Items[4].TextureView == nullptr ||
+            Desc.Items[5].Binding != ShaderBindings::EmissiveTextureBinding || Desc.Items[5].TextureView == nullptr ||
+            Desc.Items[6].Binding != ShaderBindings::MaterialSamplerBinding || Desc.Items[6].Sampler == nullptr)
         {
             return nullptr;
         }
@@ -403,10 +411,10 @@ bool TestMipmapChainAndAnisotropy()
         constexpr uint8 Pixel[] = {12, 34, 56, 255};
         Array<uint8> Packed;
         Array<uint64> Offsets;
-        Passed &= ExpectProvider(BuildSrgbMipmapChain(1, 1, {Pixel, sizeof(Pixel)}, Packed, Offsets) && Offsets.Size() == 1 && Offsets[0] == 0 && Packed.Size() == 4 && std::memcmp(Packed.Data(), Pixel, 4) == 0, "1x1 mipmap chain preserves single texel");
+        Passed &= ExpectProvider(BuildTextureMipmapChain(1, 1, {Pixel, sizeof(Pixel)}, ETextureUploadSemantic::SRGBColor, Packed, Offsets) && Offsets.Size() == 1 && Offsets[0] == 0 && Packed.Size() == 4 && std::memcmp(Packed.Data(), Pixel, 4) == 0, "1x1 mipmap chain preserves single texel");
     }
 
-    // 2x2 black + white checkerboard averages in linear space (0.5 linear -> 188 sRGB, not 128).
+    // 2x2 black + white checkerboard averages in linear space (0.5 linear -> 188 SRGB, not 128).
     {
         constexpr uint8 Checker[] = {
             255, 255, 255, 255, 0, 0, 0, 255,
@@ -414,10 +422,27 @@ bool TestMipmapChainAndAnisotropy()
         };
         Array<uint8> Packed;
         Array<uint64> Offsets;
-        const bool bBuilt = BuildSrgbMipmapChain(2, 2, {Checker, sizeof(Checker)}, Packed, Offsets);
+        const bool bBuilt = BuildTextureMipmapChain(2, 2, {Checker, sizeof(Checker)}, ETextureUploadSemantic::SRGBColor, Packed, Offsets);
         const bool bLinearAverage = bBuilt && Offsets.Size() == 2 && Offsets[0] == 0 && Offsets[1] == 16 && Packed.Size() == 20 &&
             Packed[16] >= 187 && Packed[16] <= 189 && Packed[17] == Packed[16] && Packed[18] == Packed[16] && Packed[19] == 255;
-        Passed &= ExpectProvider(bLinearAverage, "2x2 sRGB mipmap averages in linear space");
+        Passed &= ExpectProvider(bLinearAverage, "2x2 SRGB mipmap averages in linear space");
+
+        // LinearData semantic averages directly to 128 (0.5 linear UNORM, no SRGB encoding).
+        const bool bBuiltLinear = BuildTextureMipmapChain(2, 2, {Checker, sizeof(Checker)}, ETextureUploadSemantic::LinearData, Packed, Offsets);
+        Passed &= ExpectProvider(bBuiltLinear && Offsets.Size() == 2 && Packed[16] >= 127 && Packed[16] <= 128 && Packed[17] == Packed[16] && Packed[18] == Packed[16], "2x2 LinearData mipmap averages directly without SRGB curve");
+    }
+
+    // 2x2 LinearNormal mipmap re-normalizes averaged tangent-space normals.
+    {
+        constexpr uint8 Normals[] = {
+            255, 128, 128, 255, 128, 128, 255, 255,
+            255, 128, 128, 255, 128, 128, 255, 255,
+        };
+        Array<uint8> Packed;
+        Array<uint64> Offsets;
+        const bool bBuilt = BuildTextureMipmapChain(2, 2, {Normals, sizeof(Normals)}, ETextureUploadSemantic::LinearNormal, Packed, Offsets);
+        // Average of (+1, 0, 0) and (0, 0, +1) normalized -> (0.7071, 0, 0.7071) -> ~(218, 128, 218, 255).
+        Passed &= ExpectProvider(bBuilt && Offsets.Size() == 2 && Packed[16] >= 216 && Packed[16] <= 220 && Packed[17] >= 127 && Packed[17] <= 128 && Packed[18] >= 216 && Packed[18] <= 220 && Packed[19] == 255, "2x2 LinearNormal mipmap re-normalizes filtered vectors");
     }
 
     // 5x3 non-power-of-two produces 3 mips (5x3=60B, 2x1=8B, 1x1=4B -> total 72B).
@@ -433,7 +458,7 @@ bool TestMipmapChainAndAnisotropy()
         }
         Array<uint8> Packed;
         Array<uint64> Offsets;
-        const bool bBuilt = BuildSrgbMipmapChain(5, 3, Pixels.AsSpan(), Packed, Offsets);
+        const bool bBuilt = BuildTextureMipmapChain(5, 3, Pixels.AsSpan(), ETextureUploadSemantic::SRGBColor, Packed, Offsets);
         Passed &= ExpectProvider(bBuilt && Offsets.Size() == 3 && Offsets[0] == 0 && Offsets[1] == 60 && Offsets[2] == 68 && Packed.Size() == 72 && Packed[68] == 255 && Packed[69] == 128 && Packed[70] == 0 && Packed[71] == 255, "5x3 non-power-of-two mipmap chain has exact offsets and preserves uniform color");
     }
 
@@ -488,13 +513,46 @@ bool TestNormalVertexUploads()
         const auto* const Vertices = static_cast<const FUploadTestBuffer*>(Mesh->VertexBuffer);
         FBasePassVertex Uploaded[3];
         std::memcpy(Uploaded, Vertices->Bytes.Data(), sizeof(Uploaded));
-        bool bMatched = Mesh->bHasUV && Mesh->bHasNormals == bAuthoredNormals && Vertices->GetDesc().Size == sizeof(Uploaded);
+        bool bMatched = Mesh->bHasUV && Mesh->bHasNormals == bAuthoredNormals && !Mesh->bHasTangents && Vertices->GetDesc().Size == sizeof(Uploaded);
         for (std::size_t Index = 0; Index < 3; ++Index)
         {
-            bMatched = bMatched && Uploaded[Index].Position == Data.Positions[Index] && Uploaded[Index].UV == Data.UVs[Index] && Uploaded[Index].Normal == (bAuthoredNormals ? ExpectedNormals[Index] : Math::Vector3f{});
+            bMatched = bMatched && Uploaded[Index].Position == Data.Positions[Index] && Uploaded[Index].UV == Data.UVs[Index] && Uploaded[Index].Normal == (bAuthoredNormals ? ExpectedNormals[Index] : Math::Vector3f{}) && Uploaded[Index].Tangent == Math::Vector4f(1.0f, 0.0f, 0.0f, 1.0f);
         }
         Passed &= ExpectProvider(bMatched, "GPU vertex bytes carry authored v3 normals or zero legacy normals");
         FRenderAssetProvider::DestroyMesh(&Fixture.Provider, Mesh);
+    }
+
+    {
+        const Math::Vector4f ExpectedTangents[] = {
+            Math::Vector4f(1.0f, 0.0f, 0.0f, 1.0f),
+            Math::Vector4f(1.0f, 0.0f, 0.0f, -1.0f),
+            Math::Vector4f(0.0f, 1.0f, 0.0f, 1.0f),
+        };
+        Data.Tangents = {ExpectedTangents[0], ExpectedTangents[1], ExpectedTangents[2]};
+        Array<uint8> Cooked;
+        FAssetFileHeaderView Header;
+        FMeshAssetData Decoded;
+        const bool bDecoded = EncodeAssetFile(Id, "Tests/Provider.mesh", Data, Cooked) == EAssetFormatResult::Success && ReadAssetFileHeader(Cooked.AsSpan(), Header) == EAssetFormatResult::Success && Header.Version == MeshTangentsAssetFileVersion && DecodeAssetFile(Cooked.AsSpan(), Decoded) == EAssetFormatResult::Success;
+        FMeshAsset* Mesh = bDecoded ? FRenderAssetProvider::CreateMesh(&Fixture.Provider, Decoded) : nullptr;
+        bool bMatched = Mesh != nullptr && Mesh->bHasUV && Mesh->bHasNormals && Mesh->bHasTangents;
+        if (Mesh != nullptr)
+        {
+            const auto* const Vertices = static_cast<const FUploadTestBuffer*>(Mesh->VertexBuffer);
+            FBasePassVertex Uploaded[3];
+            std::memcpy(Uploaded, Vertices->Bytes.Data(), sizeof(Uploaded));
+            for (std::size_t Index = 0; Index < 3; ++Index)
+            {
+                bMatched = bMatched && Uploaded[Index].Tangent == ExpectedTangents[Index];
+            }
+            FRenderAssetProvider::DestroyMesh(&Fixture.Provider, Mesh);
+        }
+        Passed &= ExpectProvider(bMatched, "GPU vertex bytes carry authored v4 tangents and handedness");
+        const unsigned AttemptsBeforeInvalidTangent = Fixture.Device.Attempts;
+        Data.Tangents[1] = Math::Vector4f(1.0f, 0.0f, 0.0f, 0.5f);
+        FMeshAsset* InvalidTangentMesh = FRenderAssetProvider::CreateMesh(&Fixture.Provider, Data);
+        Passed &= ExpectProvider(InvalidTangentMesh == nullptr && Fixture.Device.Attempts == AttemptsBeforeInvalidTangent, "invalid tangent handedness never allocates GPU buffers");
+        FRenderAssetProvider::DestroyMesh(&Fixture.Provider, InvalidTangentMesh);
+        Data.Tangents.Clear();
     }
 
     const unsigned AttemptsBeforeInvalidData = Fixture.Device.Attempts;
@@ -617,7 +675,7 @@ bool TestSharedMaterialAcrossExtents()
         FRenderAssetProvider::DestroyMesh(&Provider, Mesh);
         return false;
     }
-    FMaterialAsset* const Material = FRenderAssetProvider::CreateMaterial(&Provider, MaterialData, nullptr);
+    FMaterialAsset* const Material = FRenderAssetProvider::CreateMaterial(&Provider, MaterialData, FMaterialTextureSet{});
     if (!ExpectProvider(Material != nullptr && Material->MaterialUniformBuffer != nullptr, "decoded material creates its Set 1 uniform buffer and binding"))
     {
         return false;
@@ -644,8 +702,8 @@ bool TestSharedMaterialAcrossExtents()
     const auto* const Indices = static_cast<const FUploadTestBuffer*>(Mesh->IndexBuffer);
     FBasePassVertex FirstVertex;
     std::memcpy(&FirstVertex, Vertices->Bytes.Data(), sizeof(FirstVertex));
-    // Mapped/Unmapped: VB + IB + white texture staging + material UBO = 4.
-    bool Passed = ExpectProvider(Mesh->IndexFormat == EPixelFormat::R32_UINT && Mesh->IndexCount == 3 && Mesh->VertexCount == 3 && Vertices->GetDesc().Size == VertexBytes && Indices->GetDesc().Size == IndexBytes && Vertices->GetDesc().UsageFlag == static_cast<uint32>(EBufferUsageFlags::VertexBuffer) && Indices->GetDesc().UsageFlag == static_cast<uint32>(EBufferUsageFlags::IndexBuffer) && FirstVertex.Position == MeshData.Positions[0] && FirstVertex.Color == Math::Vector3f(1.0f) && std::memcmp(Indices->Bytes.Data(), MeshData.Indices.Data(), IndexBytes) == 0 && MaterialUbo.BaseColorFactor == Math::Vector4f(0.25f, 2.0f, 0.5f, 1.0f) && Device.Trace.Mapped == 4 && Device.Trace.Unmapped == 4, "payload uploads white vertices, R32 indices, and material uniforms");
+    // Mapped/Unmapped: VB + IB + 3 fallback texture stagings (SRGB white, Linear white, Flat normal) + material UBO = 6.
+    bool Passed = ExpectProvider(Mesh->IndexFormat == EPixelFormat::R32_UINT && Mesh->IndexCount == 3 && Mesh->VertexCount == 3 && Vertices->GetDesc().Size == VertexBytes && Indices->GetDesc().Size == IndexBytes && Vertices->GetDesc().UsageFlag == static_cast<uint32>(EBufferUsageFlags::VertexBuffer) && Indices->GetDesc().UsageFlag == static_cast<uint32>(EBufferUsageFlags::IndexBuffer) && FirstVertex.Position == MeshData.Positions[0] && FirstVertex.Color == Math::Vector3f(1.0f) && std::memcmp(Indices->Bytes.Data(), MeshData.Indices.Data(), IndexBytes) == 0 && MaterialUbo.BaseColorFactor == Math::Vector4f(0.25f, 2.0f, 0.5f, 0.0f) && MaterialUbo.PBRFactors == Math::Vector4f(0.0f, 1.0f, 1.0f, 1.0f) && Device.Trace.Mapped == 6 && Device.Trace.Unmapped == 6, "payload uploads white vertices, R32 indices, fallback PBR textures, and material uniforms");
 
     {
         FWorld World;
@@ -676,8 +734,8 @@ bool TestSharedMaterialAcrossExtents()
         }
     }
 
-    // Destroyed: white staging (1) + Material UBO (1) + VB (1) + IB (1) = 4.
-    Passed &= ExpectProvider(Registry.Unregister(MaterialHandle) == EAssetUnregisterResult::Success && Registry.Unregister(MeshHandle) == EAssetUnregisterResult::Success && Device.Trace.Destroyed == 4, "registry releases provider-owned buffers and material before the borrowed layout");
+    // Destroyed: 3 fallback stagings + Material UBO (1) + VB (1) + IB (1) = 6.
+    Passed &= ExpectProvider(Registry.Unregister(MaterialHandle) == EAssetUnregisterResult::Success && Registry.Unregister(MeshHandle) == EAssetUnregisterResult::Success && Device.Trace.Destroyed == 6, "registry releases provider-owned buffers and material before the borrowed layout");
     return Passed;
 }
 
@@ -701,7 +759,7 @@ bool TestFailedTextureUpload()
         return false;
     }
     auto Rejected = [&](ETextureUploadResult Result) {
-        auto* Material = FRenderAssetProvider::CreateMaterial(&Provider, Data, &Texture);
+        auto* Material = FRenderAssetProvider::CreateMaterial(&Provider, Data, FMaterialTextureSet{&Texture});
         bool bPass = Material == nullptr && Provider.GetLastTextureUploadResult() == Result;
         FRenderAssetProvider::DestroyMaterial(&Provider, Material);
         return bPass;
@@ -738,15 +796,18 @@ bool TestFailedTextureUpload()
     const unsigned DestroyedFences = Trace.FencesDestroyed;
     Passed &= ExpectProvider(Rejected(ETextureUploadResult::CompletionFailed) && Rejected(ETextureUploadResult::CompletionFailed) && Trace.Destroyed == DestroyedBuffers && Trace.ImagesDestroyed == DestroyedImages && Trace.ListsDestroyed == DestroyedLists && Trace.AllocatorsDestroyed == DestroyedAllocators && Trace.FencesDestroyed == DestroyedFences && Trace.ViewsCreated == 0 && Device.Queue.DrainCalls == 0, "unconfirmed completion retains all submitted resources and blocks another upload");
     Trace.bFailWait = false;
-    auto* Material = FRenderAssetProvider::CreateMaterial(&Provider, Data, &Texture);
-    Passed &= ExpectProvider(Material != nullptr && Trace.Steps == 1234567 && Trace.bCopyMatched && Trace.Uploaded.Size() == Texture.Pixels.Size() && std::memcmp(Texture.Pixels.Data(), Trace.Uploaded.Data(), Texture.Pixels.Size()) == 0 && Trace.Destroyed == DestroyedBuffers + 2 && Trace.ImagesDestroyed == DestroyedImages + 1 && Provider.GetTextureUploadCount() == 1 && Device.Queue.DrainCalls == 0, "completed retired upload permits a checked retry with exact pixel bytes and no global wait");
+    Trace.Uploaded.Clear();
+    auto* Material = FRenderAssetProvider::CreateMaterial(&Provider, Data, FMaterialTextureSet{&Texture});
+    // Destroyed: retired pending staging (1) + authored staging (1) + 3 fallback stagings (3) = 5.
+    Passed &= ExpectProvider(Material != nullptr && Trace.Steps == 1234567 && Trace.bCopyMatched && Trace.Uploaded.Size() == Texture.Pixels.Size() && std::memcmp(Texture.Pixels.Data(), Trace.Uploaded.Data(), Texture.Pixels.Size()) == 0 && Trace.Destroyed == DestroyedBuffers + 5 && Trace.ImagesDestroyed == DestroyedImages + 1 && Provider.GetTextureUploadCount() == 1 && Device.Queue.DrainCalls == 0, "completed retired upload permits a checked retry with exact pixel bytes and no global wait");
     FRenderAssetProvider::DestroyMaterial(&Provider, Material);
 
     Trace.bFailWait = true;
     const unsigned BeforeTerminalCleanup = Trace.ImagesDestroyed;
     Passed &= ExpectProvider(Rejected(ETextureUploadResult::CompletionFailed) && Trace.ImagesDestroyed == BeforeTerminalCleanup, "retain the pending image for terminal retirement");
     Provider.Shutdown();
-    Passed &= ExpectProvider(Device.Queue.DrainCalls == 1 && Trace.ImagesDestroyed == BeforeTerminalCleanup + 1, "checked terminal queue drain releases the pending image");
+    // Shutdown releases pending image (1) + 3 built-in fallback images (3) = 4.
+    Passed &= ExpectProvider(Device.Queue.DrainCalls == 1 && Trace.ImagesDestroyed == BeforeTerminalCleanup + 4, "checked terminal queue drain releases the pending image and session fallbacks");
     return Passed;
 }
 
@@ -772,22 +833,38 @@ bool TestSharedAuthoredTexture()
         Texture.Pixels[Index + 3] = 255;
     }
     FMaterialAssetData Data;
-    if (!FAssetId::TryParse("e8100000-0000-4000-8000-000000000003", Data.BaseColorTexture))
+    FAssetId OrmId;
+    FAssetId NormalId;
+    if (!FAssetId::TryParse("e8100000-0000-4000-8000-000000000003", Data.BaseColorTexture) ||
+        !FAssetId::TryParse("e8100000-0000-4000-8000-000000000004", OrmId) ||
+        !FAssetId::TryParse("e8100000-0000-4000-8000-000000000005", NormalId))
     {
         return false;
     }
-    FMaterialAsset* A = FRenderAssetProvider::CreateMaterial(&Provider, Data, &Texture);
+    Data.MetallicRoughnessTexture = OrmId;
+    Data.OcclusionTexture = OrmId;
+    Data.NormalTexture = NormalId;
+    const FMaterialTextureSet Textures{&Texture, &Texture, &Texture, &Texture, nullptr};
+    FMaterialAsset* A = FRenderAssetProvider::CreateMaterial(&Provider, Data, Textures);
     Data.BaseColor = Math::Vector3f(0.5f, 0.8f, 0.9f);
-    FMaterialAsset* B = FRenderAssetProvider::CreateMaterial(&Provider, Data, &Texture);
-    bool Passed = ExpectProvider(A != nullptr && B != nullptr && A->MaterialBindGroup != B->MaterialBindGroup && A->MaterialUniformBuffer != B->MaterialUniformBuffer && A->BaseColorTexture == B->BaseColorTexture && A->BaseColorTexture->GetDesc().MipLevels == 3 && Trace.CopiedMipCount == 3 && Trace.LastViewMipLevels == 3 && A->bRequiresUV && B->bRequiresUV && Provider.GetTextureUploadCount() == 1 && Trace.ViewsCreated == 1, "multiple material bindings share one uploaded multi-mip RGBA8 image");
+    FMaterialAsset* B = FRenderAssetProvider::CreateMaterial(&Provider, Data, Textures);
+    // Authored uploads: BaseColor (SRGB) + ORM shared by MR & AO (LinearData) + Normal (LinearNormal) = 3; plus 1 fallback WhiteSRGB for Emissive => ViewsCreated == 4.
+    bool Passed = ExpectProvider(A != nullptr && B != nullptr && A->MaterialBindGroup != B->MaterialBindGroup && A->MaterialUniformBuffer != B->MaterialUniformBuffer &&
+        A->BaseColorTexture == B->BaseColorTexture && A->MetallicRoughnessTexture == A->OcclusionTexture &&
+        A->BaseColorTexture->GetDesc().Format == EPixelFormat::R8G8B8A8_SRGB &&
+        A->MetallicRoughnessTexture->GetDesc().Format == EPixelFormat::R8G8B8A8_UNORM &&
+        A->NormalTexture->GetDesc().Format == EPixelFormat::R8G8B8A8_UNORM &&
+        A->BaseColorTexture->GetDesc().MipLevels == 3 && A->bRequiresUV && B->bRequiresUV &&
+        Provider.GetTextureUploadCount() == 3 && Trace.ViewsCreated == 4,
+        "multiple PBR materials share SRGB, LinearData ORM, and LinearNormal multi-mip images");
     Device.bFailBinding = true;
-    FMaterialAsset* Failed = FRenderAssetProvider::CreateMaterial(&Provider, Data, &Texture);
+    FMaterialAsset* Failed = FRenderAssetProvider::CreateMaterial(&Provider, Data, Textures);
     Passed &= ExpectProvider(Failed == nullptr && Provider.GetLastTextureUploadResult() == ETextureUploadResult::BindingCreationFailed && Trace.ImagesDestroyed == 0, "binding failure releases only its candidate reference");
     FRenderAssetProvider::DestroyMaterial(&Provider, Failed);
     FRenderAssetProvider::DestroyMaterial(&Provider, A);
-    Passed &= ExpectProvider(Trace.BindingsDestroyed == 1 && Trace.ImagesDestroyed == 0, "returning a failed registration's payload leaves a shared image used by another material");
+    Passed &= ExpectProvider(Trace.BindingsDestroyed == 1 && Trace.ImagesDestroyed == 0, "returning a failed registration's payload leaves shared PBR images used by another material");
     FRenderAssetProvider::DestroyMaterial(&Provider, B);
-    Passed &= ExpectProvider(Trace.BindingsDestroyed == 2 && Trace.ViewsDestroyed == 1 && Trace.ImagesDestroyed == 1, "last reference releases shared view and image");
+    Passed &= ExpectProvider(Trace.BindingsDestroyed == 2 && Trace.ViewsDestroyed == 3 && Trace.ImagesDestroyed == 3, "last reference releases all 3 shared authored PBR views and images");
     return Passed;
 }
 

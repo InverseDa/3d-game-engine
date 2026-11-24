@@ -5,7 +5,13 @@ struct FSurfaceData
 {
     float3 WorldPosition;
     float3 WorldNormal;
+    float3 ViewDirection;
     float3 BaseColor;
+    float Metallic;
+    float Roughness;
+    float Occlusion;
+    float OcclusionStrength;
+    float3 Emissive;
     bool bReceivesLighting;
     bool bHasValidNormal;
 };

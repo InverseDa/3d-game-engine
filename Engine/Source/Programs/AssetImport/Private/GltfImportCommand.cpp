@@ -225,8 +225,18 @@ bool WriteInspection(const FGltfSource& Source, StringView Digest, FGltfDiagnost
         std::fputs(",\"name\":", stdout);
         WriteJsonString(Material.Name.View());
         std::fputs(",\"image\":", stdout);
-        WriteSourceIndex(Material.Image);
-        std::fputc('}', stdout);
+        WriteSourceIndex(Material.BaseColorImage);
+        std::fputs(",\"images\":{\"baseColor\":", stdout);
+        WriteSourceIndex(Material.BaseColorImage);
+        std::fputs(",\"metallicRoughness\":", stdout);
+        WriteSourceIndex(Material.MetallicRoughnessImage);
+        std::fputs(",\"normal\":", stdout);
+        WriteSourceIndex(Material.NormalImage);
+        std::fputs(",\"occlusion\":", stdout);
+        WriteSourceIndex(Material.OcclusionImage);
+        std::fputs(",\"emissive\":", stdout);
+        WriteSourceIndex(Material.EmissiveImage);
+        std::fputs("}}", stdout);
     }
     std::fputs("],\"images\":[", stdout);
     const auto Images = Source.Images();
@@ -305,10 +315,40 @@ struct FAssetBinding
     EAssetKind Kind = EAssetKind::Mesh;
     uint32 Index = GltfNoIndex;
     uint32 Primitive = GltfNoIndex;
-    FAssetId Dependency;
+    FGltfMaterialTextures MaterialTextures;
     FAssetId Id;
     StringView Path;
 };
+
+bool ParseOptionalAssetId(StringView Token, FAssetId& Out) noexcept
+{
+    Out = {};
+    return Token == StringView("-") || FAssetId::TryParse(Token, Out);
+}
+
+bool ParseMaterialTextures(StringView Secondary, FGltfMaterialTextures& Out) noexcept
+{
+    Out = {};
+    StringView Parts[5]{};
+    StringView Remaining = Secondary;
+    for (std::size_t Slot = 0; Slot < 4; ++Slot)
+    {
+        if (!SplitOnce(Remaining, ',', Parts[Slot]))
+        {
+            if (Slot == 0)
+            {
+                return ParseOptionalAssetId(Secondary, Out.BaseColor);
+            }
+            return false;
+        }
+    }
+    Parts[4] = Remaining;
+    return ParseOptionalAssetId(Parts[0], Out.BaseColor) &&
+           ParseOptionalAssetId(Parts[1], Out.MetallicRoughness) &&
+           ParseOptionalAssetId(Parts[2], Out.Normal) &&
+           ParseOptionalAssetId(Parts[3], Out.Occlusion) &&
+           ParseOptionalAssetId(Parts[4], Out.Emissive);
+}
 
 bool ValidatePath(StringView Path, StringView Mount) noexcept
 {
@@ -337,7 +377,7 @@ bool ParseAssetBinding(StringView Kind, StringView Remaining, StringView Mount, 
     if (Kind == StringView("material"))
     {
         Binding.Kind = EAssetKind::Material;
-        return (Index == StringView("-1") || ParseIndex(Index, Binding.Index)) && (Secondary == StringView("-") || FAssetId::TryParse(Secondary, Binding.Dependency));
+        return (Index == StringView("-1") || ParseIndex(Index, Binding.Index)) && ParseMaterialTextures(Secondary, Binding.MaterialTextures);
     }
     if (Kind == StringView("texture"))
     {
@@ -408,7 +448,7 @@ bool CookAsset(const FGltfSource& Source, const FAssetBinding& Binding, StringVi
     case EAssetKind::Material:
     {
         FMaterialAssetData Material;
-        if (!Source.DecodeMaterial(Binding.Index, Binding.Dependency, Material, Diagnostic))
+        if (!Source.DecodeMaterial(Binding.Index, Binding.MaterialTextures, Material, Diagnostic))
         {
             return false;
         }

@@ -85,9 +85,21 @@ bool IsViewBindingValid(const FBasePassResources& Pass) noexcept
         SamplerItem.Binding == ShaderBindings::ShadowSamplerBinding && SamplerItem.Sampler != nullptr;
 }
 
-bool IsMaterialBindingValid(const FMaterialAsset& Material, const FRHIPipeline_Graphics& Pipeline) noexcept
+bool IsSampledMaterialTextureValid(const FRHITexture* Texture, const EPixelFormat ExpectedFormat, const FBasePassResources& Pass) noexcept
 {
-    if (Material.MaterialBindGroup == nullptr || Material.BaseColorTexture == nullptr || Material.MaterialUniformBuffer == nullptr)
+    if (Texture == nullptr || Texture == Pass.SceneColorTexture || Texture == Pass.SceneDepthTexture)
+    {
+        return false;
+    }
+    const auto& Desc = Texture->GetDesc();
+    const uint32 MaxMips = CalculateTextureMipLevelCount(Desc.Width, Desc.Height);
+    return Desc.bIsShaderResource && Desc.Format == ExpectedFormat && Desc.Depth == 1 && Desc.MipLevels != 0 &&
+           Desc.MipLevels <= MaxMips && Desc.ArrayLayers == 1 && Desc.Width != 0 && Desc.Height != 0;
+}
+
+bool IsMaterialBindingValid(const FMaterialAsset& Material, const FBasePassResources& Pass) noexcept
+{
+    if (Material.MaterialBindGroup == nullptr || Material.MaterialUniformBuffer == nullptr || !Material.HasAllTextures())
     {
         return false;
     }
@@ -96,24 +108,50 @@ bool IsMaterialBindingValid(const FMaterialAsset& Material, const FRHIPipeline_G
     {
         return false;
     }
-    const auto& Texture = Material.BaseColorTexture->GetDesc();
-    const uint32 MaxMips = CalculateTextureMipLevelCount(Texture.Width, Texture.Height);
-    if (!Texture.bIsShaderResource || Texture.Format != EPixelFormat::R8G8B8A8_SRGB || Texture.Depth != 1 || Texture.MipLevels == 0 || Texture.MipLevels > MaxMips || Texture.ArrayLayers != 1 || Texture.Width == 0 || Texture.Height == 0)
+    struct FExpectedTexture
     {
-        return false;
+        uint32 Binding;
+        FRHITexture* Texture;
+        EPixelFormat Format;
+    };
+    const FExpectedTexture Expected[ShaderBindings::MaterialTextureSlotCount] = {
+        {ShaderBindings::BaseColorTextureBinding, Material.BaseColorTexture, EPixelFormat::R8G8B8A8_SRGB},
+        {ShaderBindings::MetallicRoughnessTextureBinding, Material.MetallicRoughnessTexture, EPixelFormat::R8G8B8A8_UNORM},
+        {ShaderBindings::NormalTextureBinding, Material.NormalTexture, EPixelFormat::R8G8B8A8_UNORM},
+        {ShaderBindings::OcclusionTextureBinding, Material.OcclusionTexture, EPixelFormat::R8G8B8A8_UNORM},
+        {ShaderBindings::EmissiveTextureBinding, Material.EmissiveTexture, EPixelFormat::R8G8B8A8_SRGB},
+    };
+    for (const FExpectedTexture& Slot : Expected)
+    {
+        if (!IsSampledMaterialTextureValid(Slot.Texture, Slot.Format, Pass))
+        {
+            return false;
+        }
     }
-    const auto& Layouts = Pipeline.GetDesc().BindGroupLayouts;
+    const auto& Layouts = Pass.Pipeline->GetDesc().BindGroupLayouts;
     const auto& BindGroup = Material.MaterialBindGroup->GetDesc();
-    if (BindGroup.Layout == nullptr || BindGroup.Layout != Layouts[ShaderBindings::BasePassMaterialSet] || BindGroup.Layout->GetDesc().SetIndex != ShaderBindings::BasePassMaterialSet || BindGroup.Items.Size() != 3)
+    if (BindGroup.Layout == nullptr || BindGroup.Layout != Layouts[ShaderBindings::BasePassMaterialSet] ||
+        BindGroup.Layout->GetDesc().SetIndex != ShaderBindings::BasePassMaterialSet || BindGroup.Items.Size() != 7)
     {
         return false;
     }
     const auto& UniformItem = BindGroup.Items[0];
-    const auto& ImageItem = BindGroup.Items[1];
-    const auto& SamplerItem = BindGroup.Items[2];
-    return UniformItem.Binding == ShaderBindings::MaterialUniformsBinding && UniformItem.Buffer == Material.MaterialUniformBuffer && UniformItem.Offset == 0 && UniformItem.Range == sizeof(FMaterialUniforms) &&
-        ImageItem.Binding == ShaderBindings::BaseColorTextureBinding && ImageItem.TextureView != nullptr && ImageItem.TextureView->GetTexture() == Material.BaseColorTexture && ImageItem.TextureView->GetDesc().Format == Texture.Format &&
-        SamplerItem.Binding == ShaderBindings::MaterialSamplerBinding && SamplerItem.Sampler != nullptr;
+    if (UniformItem.Binding != ShaderBindings::MaterialUniformsBinding || UniformItem.Buffer != Material.MaterialUniformBuffer ||
+        UniformItem.Offset != 0 || UniformItem.Range != sizeof(FMaterialUniforms))
+    {
+        return false;
+    }
+    for (std::size_t Slot = 0; Slot < ShaderBindings::MaterialTextureSlotCount; ++Slot)
+    {
+        const auto& Item = BindGroup.Items[1 + Slot];
+        if (Item.Binding != Expected[Slot].Binding || Item.TextureView == nullptr ||
+            Item.TextureView->GetTexture() != Expected[Slot].Texture || Item.TextureView->GetDesc().Format != Expected[Slot].Format)
+        {
+            return false;
+        }
+    }
+    const auto& SamplerItem = BindGroup.Items[6];
+    return SamplerItem.Binding == ShaderBindings::MaterialSamplerBinding && SamplerItem.Sampler != nullptr;
 }
 
 bool HasBufferUsage(const FRHIBuffer& Buffer, const EBufferUsageFlags Usage) noexcept
@@ -177,8 +215,7 @@ bool FBasePass::IsConfigurationValid(const FBasePassResources& InResources, cons
         const FMaterialAsset& Material = *Primitive.Material;
         if (!Mesh.HasValidGeometry() || !HasRenderMeshPass(Material.PassMask, ERenderMeshPassMask::SceneColor) ||
             !IsFiniteNonNegativeRgb(Material.BaseColor) || (Mesh.bHasNormals && !IsFiniteMatrix(Primitive.NormalToWorld)) ||
-            !IsMaterialBindingValid(Material, *InResources.Pipeline) ||
-            Material.BaseColorTexture == InResources.SceneColorTexture || Material.BaseColorTexture == InResources.SceneDepthTexture)
+            !IsMaterialBindingValid(Material, InResources))
         {
             return false;
         }
@@ -271,12 +308,22 @@ void FBasePass::Setup(FRenderPassSetupContext& Context)
             const FRFGResourceHandle MaterialBuffer = Context.GraphBridge->ImportBuffer("BasePassMaterialUniforms", Material.MaterialUniformBuffer, ERHIResourceState::ConstantBuffer);
             Context.GraphBridge->Read(Context.PassHandle, MaterialBuffer, MaterialUniformRead);
         }
-        if (SampledTextures.Insert(Material.BaseColorTexture))
+        FRHITexture* const MaterialTextures[ShaderBindings::MaterialTextureSlotCount] = {
+            Material.BaseColorTexture,
+            Material.MetallicRoughnessTexture,
+            Material.NormalTexture,
+            Material.OcclusionTexture,
+            Material.EmissiveTexture,
+        };
+        for (FRHITexture* const SampledTexture : MaterialTextures)
         {
-            const FRFGResourceHandle Texture = Context.GraphBridge->ImportTexture("BasePassColorTexture", Material.BaseColorTexture, ERHIResourceState::ShaderResource);
-            FRFGAccessDesc MaterialTextureRead = TextureRead;
-            MaterialTextureRead.MipCount = Material.BaseColorTexture->GetDesc().MipLevels;
-            Context.GraphBridge->Read(Context.PassHandle, Texture, MaterialTextureRead);
+            if (SampledTextures.Insert(SampledTexture))
+            {
+                const FRFGResourceHandle Texture = Context.GraphBridge->ImportTexture("BasePassMaterialTexture", SampledTexture, ERHIResourceState::ShaderResource);
+                FRFGAccessDesc MaterialTextureRead = TextureRead;
+                MaterialTextureRead.MipCount = SampledTexture->GetDesc().MipLevels;
+                Context.GraphBridge->Read(Context.PassHandle, Texture, MaterialTextureRead);
+            }
         }
     }
 }
@@ -337,7 +384,8 @@ void FBasePass::Record(FRenderPassRecordContext& Context)
         {
             for (std::size_t Row = 0; Row < 3; ++Row)
             {
-                Constants.NormalToWorldRows[Row] = Math::Vector4f(Primitive.NormalToWorld(Row, 0), Primitive.NormalToWorld(Row, 1), Primitive.NormalToWorld(Row, 2), Row == 0 ? 1.0f : 0.0f);
+                const float RowFlag = Row == 0 ? 1.0f : (Row == 1 && Mesh.bHasTangents ? 1.0f : 0.0f);
+                Constants.NormalToWorldRows[Row] = Math::Vector4f(Primitive.NormalToWorld(Row, 0), Primitive.NormalToWorld(Row, 1), Primitive.NormalToWorld(Row, 2), RowFlag);
             }
         }
         CommandList->SetBindGroup(ShaderBindings::BasePassMaterialSet, Material.MaterialBindGroup);

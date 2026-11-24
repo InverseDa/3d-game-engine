@@ -403,6 +403,10 @@ struct FBasePassFixture
         MaterialLayout.Desc.SetIndex = ShaderBindings::BasePassMaterialSet;
         MaterialLayout.Desc.Bindings.PushBack({ShaderBindings::MaterialUniformsBinding, 1, ERHIBindGroupItemType::UniformBuffer, EShaderStage::Pixel});
         MaterialLayout.Desc.Bindings.PushBack({ShaderBindings::BaseColorTextureBinding, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel});
+        MaterialLayout.Desc.Bindings.PushBack({ShaderBindings::MetallicRoughnessTextureBinding, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel});
+        MaterialLayout.Desc.Bindings.PushBack({ShaderBindings::NormalTextureBinding, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel});
+        MaterialLayout.Desc.Bindings.PushBack({ShaderBindings::OcclusionTextureBinding, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel});
+        MaterialLayout.Desc.Bindings.PushBack({ShaderBindings::EmissiveTextureBinding, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel});
         MaterialLayout.Desc.Bindings.PushBack({ShaderBindings::MaterialSamplerBinding, 1, ERHIBindGroupItemType::Sampler, EShaderStage::Pixel});
 
         ConfigurePipeline(Pipeline);
@@ -422,16 +426,33 @@ struct FBasePassFixture
             SampleViews[Index].Desc.Texture = &Samples[Index];
             SampleViews[Index].Desc.Format = EPixelFormat::R8G8B8A8_SRGB;
             SampleViews[Index].Desc.MipLevels = 3;
+
+            LinearSamples[Index].Desc.Width = 4;
+            LinearSamples[Index].Desc.Height = 4;
+            LinearSamples[Index].Desc.MipLevels = 3;
+            LinearSamples[Index].Desc.Format = EPixelFormat::R8G8B8A8_UNORM;
+            LinearSamples[Index].Desc.bIsShaderResource = true;
+            LinearSampleViews[Index].Desc.Texture = &LinearSamples[Index];
+            LinearSampleViews[Index].Desc.Format = EPixelFormat::R8G8B8A8_UNORM;
+            LinearSampleViews[Index].Desc.MipLevels = 3;
+
             Groups[Index].Desc.Layout = &MaterialLayout;
             FRHIBindGroupItem UboItem;
             UboItem.Binding = ShaderBindings::MaterialUniformsBinding;
             UboItem.Buffer = &MaterialBuffers[Index];
             UboItem.Range = sizeof(FMaterialUniforms);
             Groups[Index].Desc.Items.PushBack(UboItem);
-            FRHIBindGroupItem ImageItem;
-            ImageItem.Binding = ShaderBindings::BaseColorTextureBinding;
-            ImageItem.TextureView = &SampleViews[Index];
-            Groups[Index].Desc.Items.PushBack(ImageItem);
+            auto PushTex = [&](uint32 Binding, FRHITextureView* View) {
+                FRHIBindGroupItem Item;
+                Item.Binding = Binding;
+                Item.TextureView = View;
+                Groups[Index].Desc.Items.PushBack(Item);
+            };
+            PushTex(ShaderBindings::BaseColorTextureBinding, &SampleViews[Index]);
+            PushTex(ShaderBindings::MetallicRoughnessTextureBinding, &LinearSampleViews[Index]);
+            PushTex(ShaderBindings::NormalTextureBinding, &LinearSampleViews[Index]);
+            PushTex(ShaderBindings::OcclusionTextureBinding, &LinearSampleViews[Index]);
+            PushTex(ShaderBindings::EmissiveTextureBinding, &SampleViews[Index]);
             FRHIBindGroupItem SamplerItem;
             SamplerItem.Binding = ShaderBindings::MaterialSamplerBinding;
             SamplerItem.Sampler = &Sampler;
@@ -439,6 +460,10 @@ struct FBasePassFixture
             Materials[Index].PassMask = ERenderMeshPassMask::SceneColor;
             Materials[Index].MaterialUniformBuffer = &MaterialBuffers[Index];
             Materials[Index].BaseColorTexture = &Samples[Index];
+            Materials[Index].MetallicRoughnessTexture = &LinearSamples[Index];
+            Materials[Index].NormalTexture = &LinearSamples[Index];
+            Materials[Index].OcclusionTexture = &LinearSamples[Index];
+            Materials[Index].EmissiveTexture = &Samples[Index];
             Materials[Index].MaterialBindGroup = &Groups[Index];
         }
         MaterialBuffers[3].Desc = MaterialBuffers[0].Desc;
@@ -524,6 +549,8 @@ struct FBasePassFixture
     FBasePassTestBuffer MaterialBuffers[4];
     FBasePassTestTexture Samples[3];
     FBasePassTestTextureView SampleViews[3];
+    FBasePassTestTexture LinearSamples[3];
+    FBasePassTestTextureView LinearSampleViews[3];
     FBasePassTestBindGroup Groups[4];
     FBasePassTestPipeline Pipeline;
     FMeshAsset Geometry[2];
@@ -578,6 +605,7 @@ int RunBasePassRecordTests()
     int Failures = 0;
     FBasePassFixture Fixture;
     Fixture.Geometry[1].bHasNormals = true;
+    Fixture.Geometry[1].bHasTangents = true;
     Fixture.Scene.Meshes[1].NormalToWorld(0, 0) = 0.5f;
     FBasePass Pass(Fixture.Resources);
     FBasePassTestCommandList Commands;
@@ -600,9 +628,10 @@ int RunBasePassRecordTests()
             MatrixEquals(First.LocalToWorld, Fixture.Scene.Meshes[0].LocalToWorld) &&
             MatrixEquals(Second.LocalToWorld, Fixture.Scene.Meshes[1].LocalToWorld) &&
             First.NormalToWorldRows[0] == Math::Vector4f() &&
-            Second.NormalToWorldRows[0] == Math::Vector4f(0.5f, 0.0f, 0.0f, 1.0f);
+            Second.NormalToWorldRows[0] == Math::Vector4f(0.5f, 0.0f, 0.0f, 1.0f) &&
+            Second.NormalToWorldRows[1].Values[3] == 1.0f;
     }
-    Failures += Expect(bPushConstantsValid, "BasePass records 112-byte LocalToWorld and authored normal rows with normal flag");
+    Failures += Expect(bPushConstantsValid, "BasePass records 112-byte LocalToWorld and authored normal/tangent flags");
 
     const EBasePassCommandEvent ExpectedEvents[] = {
         EBasePassCommandEvent::BindPipeline,
@@ -706,6 +735,12 @@ int RunBasePassPlanValidationTests()
         FBasePassFixture Fixture;
         Fixture.Materials[0].MaterialUniformBuffer = nullptr;
         Failures += Expect(!ProducesBasePassPlan(Fixture), "BasePass rejects a material missing its Set 1 uniform buffer");
+    }
+    {
+        FBasePassFixture Fixture;
+        Fixture.LinearSamples[0].Desc.Format = EPixelFormat::R8G8B8A8_SRGB;
+        Fixture.LinearSampleViews[0].Desc.Format = EPixelFormat::R8G8B8A8_SRGB;
+        Failures += Expect(!ProducesBasePassPlan(Fixture), "BasePass rejects SRGB format on linear PBR texture slots");
     }
     {
         FBasePassFixture Fixture;
@@ -881,7 +916,8 @@ int RunBasePassGraphContractTests()
     const FRFGResourceHandle SceneDepth = Bridge.ImportTexture("Depth", &Fixture.Depth, ERHIResourceState::Undefined);
     const FRFGResourceHandle Vertex0 = Bridge.ImportBuffer("BasePassVertexBuffer", &Fixture.VertexBuffers[0], ERHIResourceState::VertexBuffer);
     const FRFGResourceHandle Index0 = Bridge.ImportBuffer("BasePassIndexBuffer", &Fixture.IndexBuffers[0], ERHIResourceState::IndexBuffer);
-    const FRFGResourceHandle Sample = Bridge.ImportTexture("BasePassColorTexture", &Fixture.Samples[0], ERHIResourceState::ShaderResource);
+    const FRFGResourceHandle Sample = Bridge.ImportTexture("BasePassMaterialTexture", &Fixture.Samples[0], ERHIResourceState::ShaderResource);
+    const FRFGResourceHandle LinearSample = Bridge.ImportTexture("BasePassMaterialTexture", &Fixture.LinearSamples[0], ERHIResourceState::ShaderResource);
     const FRFGResourceHandle ViewUbo = Bridge.ImportBuffer("BasePassViewUniforms", &Fixture.ViewUniformBuffer, ERHIResourceState::ConstantBuffer);
     const FRFGResourceHandle ShadowDepth = Bridge.ImportTexture("DirectionalShadowDepth", &Fixture.ShadowDepth, ERHIResourceState::Undefined);
     const FRFGResourceHandle MatUbo0 = Bridge.ImportBuffer("BasePassMaterialUniforms", &Fixture.MaterialBuffers[0], ERHIResourceState::ConstantBuffer);
@@ -918,12 +954,13 @@ int RunBasePassGraphContractTests()
                        HasAccess(BaseNode, Vertex0, ERFGAccessType::Read, ERHIResourceState::VertexBuffer) &&
                        HasAccess(BaseNode, Index0, ERFGAccessType::Read, ERHIResourceState::IndexBuffer) &&
                        HasAccess(BaseNode, Sample, ERFGAccessType::Read, ERHIResourceState::ShaderResource, EShaderStage::Pixel) &&
+                       HasAccess(BaseNode, LinearSample, ERFGAccessType::Read, ERHIResourceState::ShaderResource, EShaderStage::Pixel) &&
                        HasAccess(BaseNode, ViewUbo, ERFGAccessType::Read, ERHIResourceState::ConstantBuffer, BasePassStages) &&
                        HasAccess(BaseNode, ShadowDepth, ERFGAccessType::Read, ERHIResourceState::ShaderResource, EShaderStage::Pixel) &&
                        HasAccess(BaseNode, MatUbo0, ERFGAccessType::Read, ERHIResourceState::ConstantBuffer, EShaderStage::Pixel) &&
                        HasAccess(BaseNode, MatUbo3, ERFGAccessType::Read, ERHIResourceState::ConstantBuffer, EShaderStage::Pixel) &&
-                       Graph.IsOutputResource(SceneDepth) && BaseNode.ResourceAccesses.Size() == 9,
-                       "BasePass declares Set 0 view/shadow, deduplicated mesh/texture, and material UBO accesses");
+                       Graph.IsOutputResource(SceneDepth) && BaseNode.ResourceAccesses.Size() == 10,
+                       "BasePass declares Set 0 view/shadow, deduplicated mesh/PBR textures, and material UBO accesses");
 
     FRFGCompiler Compiler;
     const FRFGCompileResult Compiled = Compiler.Compile(Graph, Builder.BuildSignature());
@@ -1010,7 +1047,7 @@ int RunRHIIndexedAndPushConstantContractTests()
 int RunBasePassTests()
 {
     static_assert(sizeof(FViewUniforms) == 192);
-    static_assert(sizeof(FMaterialUniforms) == 16);
+    static_assert(sizeof(FMaterialUniforms) == 48);
     static_assert(sizeof(FObjectConstants) == 112);
     int Failures = 0;
     Failures += RunRHIIndexedAndPushConstantContractTests();

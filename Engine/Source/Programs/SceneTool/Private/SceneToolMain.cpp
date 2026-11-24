@@ -259,11 +259,30 @@ int CheckScene(StringView FilePath, StringView MountName, StringView AbsoluteRoo
             {
                 return 1;
             }
-            Texture = Material.BaseColorTexture;
-            if (Texture.IsValid())
+            struct FMaterialTextureSlot
             {
+                FAssetId Id;
+                const char* Field;
+            };
+            const FMaterialTextureSlot Slots[] = {
+                {Material.BaseColorTexture, "mesh.material.baseColorTexture"},
+                {Material.MetallicRoughnessTexture, "mesh.material.metallicRoughnessTexture"},
+                {Material.NormalTexture, "mesh.material.normalTexture"},
+                {Material.OcclusionTexture, "mesh.material.occlusionTexture"},
+                {Material.EmissiveTexture, "mesh.material.emissiveTexture"},
+            };
+            for (const FMaterialTextureSlot& Slot : Slots)
+            {
+                if (!Slot.Id.IsValid())
+                {
+                    continue;
+                }
+                if (!Texture.IsValid())
+                {
+                    Texture = Slot.Id;
+                }
                 FCpuTextureAssetHandle Handle;
-                if (!CheckReference(bJson, FilePath, Entity.Id, "mesh.material.baseColorTexture", CpuTextures.Load(Texture, Handle, &Diagnostic), Diagnostic))
+                if (!CheckReference(bJson, FilePath, Entity.Id, Slot.Field, CpuTextures.Load(Slot.Id, Handle, &Diagnostic), Diagnostic))
                 {
                     return 1;
                 }

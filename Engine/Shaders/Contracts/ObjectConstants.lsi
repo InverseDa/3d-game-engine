@@ -8,7 +8,7 @@ struct FObjectConstants
     float4 LocalToWorldRow2;
     float4 LocalToWorldRow3;
     float4 NormalToWorldRow0; // w: bHasNormals (1.0 or 0.0)
-    float4 NormalToWorldRow1;
+    float4 NormalToWorldRow1; // w: bHasTangents (1.0 or 0.0)
     float4 NormalToWorldRow2;
 };
 

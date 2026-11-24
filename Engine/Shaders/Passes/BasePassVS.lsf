@@ -8,6 +8,7 @@ struct VSInput
     [[vk::location(1)]] float3 Color : COLOR0;
     [[vk::location(2)]] float2 UV : TEXCOORD0;
     [[vk::location(3)]] float3 Normal : NORMAL0;
+    [[vk::location(4)]] float4 Tangent : TANGENT0;
 };
 
 struct VSOutput
@@ -17,6 +18,7 @@ struct VSOutput
     [[vk::location(1)]] float2 UV : TEXCOORD0;
     [[vk::location(2)]] float3 WorldNormal : NORMAL0;
     [[vk::location(3)]] float3 WorldPosition : TEXCOORD1;
+    [[vk::location(4)]] float4 WorldTangent : TANGENT0;
 };
 
 VSOutput MainVS(VSInput Input)
@@ -42,5 +44,12 @@ VSOutput MainVS(VSInput Input)
         ObjectConstants.NormalToWorldRow2.xyz,
         Input.Normal);
     Output.WorldPosition = WorldPosition.xyz;
+    Output.WorldTangent = float4(
+        TransformRowMajor3(
+            ObjectConstants.LocalToWorldRow0.xyz,
+            ObjectConstants.LocalToWorldRow1.xyz,
+            ObjectConstants.LocalToWorldRow2.xyz,
+            Input.Tangent.xyz),
+        Input.Tangent.w);
     return Output;
 }

@@ -90,8 +90,8 @@ template <typename Asset, typename Data> struct TAssetLoadProvider
 template <> struct TAssetLoadProvider<FMaterialAsset, FMaterialAssetData>
 {
     void* Context = nullptr;
-    // Pixels are borrowed for this callback only, and null for a solid material.
-    FMaterialAsset* (*Create)(void*, const FMaterialAssetData&, const FCpuTextureAsset*) noexcept = nullptr;
+    // Texture pixels are borrowed for this callback only; unused slots are null.
+    FMaterialAsset* (*Create)(void*, const FMaterialAssetData&, const FMaterialTextureSet&) noexcept = nullptr;
     FAssetDestroyThunk Destroy = nullptr;
 };
 

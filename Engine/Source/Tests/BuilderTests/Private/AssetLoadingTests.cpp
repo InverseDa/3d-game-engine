@@ -45,14 +45,19 @@ struct FMaterialProviderState
     FAssetLoadSession* Session = nullptr;
     FAssetId ObservedTexture;
     uint8 FirstPixel = 0;
+    const FCpuTextureAsset* ObservedMR = nullptr;
+    const FCpuTextureAsset* ObservedOcclusion = nullptr;
     EAssetLoadResult Reentrant = EAssetLoadResult::Success;
 };
 
-FMaterialAsset* CreateMaterial(void* Context, const FMaterialAssetData& Data, const FCpuTextureAsset* Texture) noexcept
+FMaterialAsset* CreateMaterial(void* Context, const FMaterialAssetData& Data, const FMaterialTextureSet& Textures) noexcept
 {
     auto& State = *static_cast<FMaterialProviderState*>(Context);
+    const FCpuTextureAsset* const Texture = Textures.BaseColor;
     State.ObservedTexture = Data.BaseColorTexture;
     State.FirstPixel = Texture != nullptr && !Texture->Pixels.IsEmpty() ? Texture->Pixels[0] : 0;
+    State.ObservedMR = Textures.MetallicRoughness;
+    State.ObservedOcclusion = Textures.Occlusion;
     if (State.Session != nullptr && Texture != nullptr)
     {
         FCpuTextureAssetHandle Handle;
@@ -286,6 +291,49 @@ int RunAssetLoadingTests()
         Failures += Check(Session.Load(MaterialId, Material, &Diagnostic) == EAssetLoadResult::FileError && Diagnostic.FileResult == EFileSystemResult::NotFound && Diagnostic.DependencyId == TextureId, "missing dependency file is diagnosed");
         Textured.BaseColorTexture = OtherId;
         Failures += Check(WriteMaterial(MaterialId, "Game/Material", Files.Material) && Session.Load(MaterialId, Material, &Diagnostic) == EAssetLoadResult::TypeMismatch && Diagnostic.DependencyId == OtherId && !Material.IsValid(), "a material cannot satisfy a texture dependency");
+    }
+
+    {
+        // Multi-texture PBR material sharing one ORM texture between MetallicRoughness and Occlusion,
+        // plus atomic rollback when a later PBR texture slot fails.
+        FAssetId MissingTexId;
+        FAssetId::TryParse("32345678-1234-4000-8000-1234567890ab", MissingTexId);
+        if (WriteContentFileAtomically(Files.Texture.View(), TextureBytes.AsSpan()) == EFileSystemResult::Success)
+        {
+            FMaterialAssetData PBR;
+            PBR.BaseColorTexture = TextureId;
+            PBR.MetallicRoughnessTexture = TextureId;
+            PBR.OcclusionTexture = TextureId;
+            PBR.MetallicFactor = 0.5f;
+            Array<uint8> Bytes;
+            const bool bPrepared = EncodeAssetFile(MaterialId, "Game/Material", PBR, Bytes) == EAssetFormatResult::Success &&
+                                   WriteContentFileAtomically(Files.Material.View(), Bytes.AsSpan()) == EFileSystemResult::Success &&
+                                   Catalog.Rebuild({&Mount, 1}) == EAssetLoadResult::Success;
+            Failures += Check(bPrepared, "write shared multi-slot PBR material fixture");
+            if (bPrepared)
+            {
+                FAssetLoadSession Session(Catalog, Providers);
+                FMaterialAssetHandle Material;
+                Failures += Check(Session.Load(MaterialId, Material) == EAssetLoadResult::Success &&
+                                  Session.GetRegistry().GetAssetCount() == 2 &&
+                                  Provider.ObservedMR != nullptr && Provider.ObservedMR == Provider.ObservedOcclusion,
+                                  "multi-slot PBR material deduplicates shared ORM texture into one CPU entry");
+            }
+
+            PBR.NormalTexture = MissingTexId;
+            const bool bPreparedFail = EncodeAssetFile(MaterialId, "Game/Material", PBR, Bytes) == EAssetFormatResult::Success &&
+                                       WriteContentFileAtomically(Files.Material.View(), Bytes.AsSpan()) == EFileSystemResult::Success &&
+                                       Catalog.Rebuild({&Mount, 1}) == EAssetLoadResult::Success;
+            if (bPreparedFail)
+            {
+                FAssetLoadSession Session(Catalog, Providers);
+                FMaterialAssetHandle Material;
+                Failures += Check(Session.Load(MaterialId, Material, &Diagnostic) == EAssetLoadResult::NotFound &&
+                                  Diagnostic.Id == MaterialId && Diagnostic.DependencyId == MissingTexId &&
+                                  !Material.IsValid() && Session.GetRegistry().GetAssetCount() == 0,
+                                  "failed later PBR texture slot rolls back earlier newly loaded dependencies");
+            }
+        }
     }
 
     {

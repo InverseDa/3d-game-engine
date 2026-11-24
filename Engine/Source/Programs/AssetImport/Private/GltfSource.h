@@ -40,8 +40,21 @@ struct FGltfPrimitive
 struct FGltfMaterial
 {
     uint32 Index = GltfNoIndex;
-    uint32 Image = GltfNoIndex;
+    uint32 BaseColorImage = GltfNoIndex;
+    uint32 MetallicRoughnessImage = GltfNoIndex;
+    uint32 NormalImage = GltfNoIndex;
+    uint32 OcclusionImage = GltfNoIndex;
+    uint32 EmissiveImage = GltfNoIndex;
     String Name;
+};
+
+struct FGltfMaterialTextures
+{
+    FAssetId BaseColor;
+    FAssetId MetallicRoughness;
+    FAssetId Normal;
+    FAssetId Occlusion;
+    FAssetId Emissive;
 };
 
 struct FGltfImage
@@ -65,7 +78,7 @@ public:
     Span<const FGltfDiagnostic> Warnings() const noexcept;
 
     bool DecodeMesh(uint32 Mesh, uint32 Primitive, FMeshAssetData& Out, FGltfDiagnostic& Diagnostic) const noexcept;
-    bool DecodeMaterial(uint32 Material, FAssetId Texture, FMaterialAssetData& Out, FGltfDiagnostic& Diagnostic) const noexcept;
+    bool DecodeMaterial(uint32 Material, const FGltfMaterialTextures& Textures, FMaterialAssetData& Out, FGltfDiagnostic& Diagnostic) const noexcept;
     bool DecodeTexture(uint32 Image, FCpuTextureAsset& Out, FGltfDiagnostic& Diagnostic) const noexcept;
 
 private:

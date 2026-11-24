@@ -21,8 +21,19 @@ constexpr std::size_t PayloadLengthOffset = PathLengthOffset + sizeof(uint32);
 constexpr std::size_t PathOffset = PayloadLengthOffset + sizeof(uint32);
 constexpr std::size_t PairSize = 2 * sizeof(uint32);
 constexpr std::size_t VectorSize = 3 * sizeof(uint32);
+constexpr std::size_t Vector4Size = 4 * sizeof(uint32);
 constexpr std::size_t MeshNormalsHeaderSize = PairSize + sizeof(uint32);
-constexpr uint32 MeshUVFlag = 1;
+constexpr uint32 MeshUVFlag = 1u << 0;
+constexpr uint32 MeshTangentFlag = 1u << 1;
+
+constexpr uint32 MaterialBaseColorTextureFlag = 1u << 0;
+constexpr uint32 MaterialMetallicRoughnessTextureFlag = 1u << 1;
+constexpr uint32 MaterialNormalTextureFlag = 1u << 2;
+constexpr uint32 MaterialOcclusionTextureFlag = 1u << 3;
+constexpr uint32 MaterialEmissiveTextureFlag = 1u << 4;
+constexpr uint32 MaterialAllTextureFlags = MaterialBaseColorTextureFlag | MaterialMetallicRoughnessTextureFlag |
+                                           MaterialNormalTextureFlag | MaterialOcclusionTextureFlag | MaterialEmissiveTextureFlag;
+constexpr std::size_t PBRMaterialScalarHeaderSize = sizeof(uint32) + VectorSize + 4 * sizeof(uint32) + VectorSize;
 
 static_assert(PathOffset + MaxAssetPathBytes == MaxAssetFileHeaderBytes);
 static_assert(sizeof(float) == sizeof(uint32) && std::numeric_limits<float>::is_iec559);
@@ -215,18 +226,59 @@ bool IsValidColor(const Math::Vector3f& Color) noexcept
     return IsFinite(Color) && Color.Values[0] >= 0.0f && Color.Values[1] >= 0.0f && Color.Values[2] >= 0.0f;
 }
 
-EAssetFormatResult GetMeshPayloadSize(const std::size_t VertexCount, const std::size_t IndexCount, const bool bHasUVs, const bool bHasNormals, std::size_t& PayloadSize) noexcept
+bool IsValidUnitScalar(const float Value) noexcept
+{
+    return Math::IsFinite(Value) && Value >= 0.0f && Value <= 1.0f;
+}
+
+bool IsValidNonNegativeScalar(const float Value) noexcept
+{
+    return Math::IsFinite(Value) && Value >= 0.0f;
+}
+
+float ReadFloat32(const uint8* Bytes) noexcept
+{
+    const uint32 Bits = ReadUInt32(Bytes);
+    float Value = 0.0f;
+    std::memcpy(&Value, &Bits, sizeof(Bits));
+    return Value;
+}
+
+void WriteFloat32(uint8* Bytes, const float Value) noexcept
+{
+    uint32 Bits = 0;
+    std::memcpy(&Bits, &Value, sizeof(Bits));
+    WriteUInt32(Bytes, Bits);
+}
+
+bool IsValidPBRMaterial(const FMaterialAssetData& Material) noexcept
+{
+    return IsValidColor(Material.BaseColor) && IsValidUnitScalar(Material.MetallicFactor) &&
+           IsValidUnitScalar(Material.RoughnessFactor) && IsValidNonNegativeScalar(Material.NormalScale) &&
+           IsValidUnitScalar(Material.OcclusionStrength) && IsValidColor(Material.EmissiveFactor);
+}
+
+bool NeedsPBRMaterialVersion(const FMaterialAssetData& Material) noexcept
+{
+    return Material.MetallicFactor != 0.0f || Material.RoughnessFactor != 1.0f || Material.NormalScale != 1.0f ||
+           Material.OcclusionStrength != 1.0f || Material.EmissiveFactor.Values[0] != 0.0f ||
+           Material.EmissiveFactor.Values[1] != 0.0f || Material.EmissiveFactor.Values[2] != 0.0f ||
+           Material.MetallicRoughnessTexture.IsValid() || Material.NormalTexture.IsValid() ||
+           Material.OcclusionTexture.IsValid() || Material.EmissiveTexture.IsValid();
+}
+
+EAssetFormatResult GetMeshPayloadSize(const std::size_t VertexCount, const std::size_t IndexCount, const bool bHasUVs, const bool bHasNormals, const bool bHasTangents, std::size_t& PayloadSize) noexcept
 {
     if (VertexCount > MaxAssetMeshVertices || IndexCount > MaxAssetMeshIndices)
     {
         return EAssetFormatResult::LimitExceeded;
     }
-    if (VertexCount == 0 || IndexCount == 0 || IndexCount % 3 != 0)
+    if (VertexCount == 0 || IndexCount == 0 || IndexCount % 3 != 0 || (bHasTangents && !bHasNormals))
     {
         return EAssetFormatResult::InvalidPayload;
     }
     // The checked caps keep the payload size below 2^32.
-    const std::size_t VertexSize = VectorSize + (bHasUVs ? PairSize : 0) + (bHasNormals ? VectorSize : 0);
+    const std::size_t VertexSize = VectorSize + (bHasUVs ? PairSize : 0) + (bHasNormals ? VectorSize : 0) + (bHasTangents ? Vector4Size : 0);
     const std::size_t HeaderSize = bHasNormals ? MeshNormalsHeaderSize : PairSize;
     PayloadSize = HeaderSize + VertexCount * VertexSize + IndexCount * sizeof(uint32);
     return EAssetFormatResult::Success;
@@ -261,7 +313,7 @@ EAssetFormatResult ReadAssetFileHeader(const Span<const uint8> Prefix, const std
     }
     const uint8* const Bytes = Prefix.Data();
     const uint32 Version = ReadUInt32(Bytes + VersionOffset);
-    if (Version != AssetFileVersion && Version != TexturedAssetFileVersion && Version != MeshNormalsAssetFileVersion)
+    if (Version != AssetFileVersion && Version != TexturedAssetFileVersion && Version != MeshNormalsAssetFileVersion && Version != MeshTangentsAssetFileVersion)
     {
         return EAssetFormatResult::UnsupportedVersion;
     }
@@ -282,7 +334,9 @@ EAssetFormatResult ReadAssetFileHeader(const Span<const uint8> Prefix, const std
     {
         return EAssetFormatResult::InvalidIdentity;
     }
-    if ((Version == TexturedAssetFileVersion && Candidate.TypeId != GetMeshAssetTypeId() && Candidate.TypeId != GetMaterialAssetTypeId()) || (Version == MeshNormalsAssetFileVersion && Candidate.TypeId != GetMeshAssetTypeId()))
+    if ((Version == TexturedAssetFileVersion && Candidate.TypeId != GetMeshAssetTypeId() && Candidate.TypeId != GetMaterialAssetTypeId()) ||
+        (Version == MeshNormalsAssetFileVersion && Candidate.TypeId != GetMeshAssetTypeId() && Candidate.TypeId != GetMaterialAssetTypeId()) ||
+        (Version == MeshTangentsAssetFileVersion && Candidate.TypeId != GetMeshAssetTypeId()))
     {
         return EAssetFormatResult::UnsupportedVersion;
     }
@@ -299,12 +353,15 @@ EAssetFormatResult EncodeAssetFile(const FAssetId Id, const StringView Path, con
 {
     const bool bHasUVs = !Mesh.UVs.IsEmpty();
     const bool bHasNormals = !Mesh.Normals.IsEmpty();
-    if ((bHasUVs && Mesh.UVs.Size() != Mesh.Positions.Size()) || (bHasNormals && Mesh.Normals.Size() != Mesh.Positions.Size()))
+    const bool bHasTangents = !Mesh.Tangents.IsEmpty();
+    if ((bHasUVs && Mesh.UVs.Size() != Mesh.Positions.Size()) ||
+        (bHasNormals && Mesh.Normals.Size() != Mesh.Positions.Size()) ||
+        (bHasTangents && (!bHasNormals || Mesh.Tangents.Size() != Mesh.Positions.Size())))
     {
         return EAssetFormatResult::InvalidPayload;
     }
     std::size_t PayloadSize = 0;
-    const EAssetFormatResult ShapeResult = GetMeshPayloadSize(Mesh.Positions.Size(), Mesh.Indices.Size(), bHasUVs, bHasNormals, PayloadSize);
+    const EAssetFormatResult ShapeResult = GetMeshPayloadSize(Mesh.Positions.Size(), Mesh.Indices.Size(), bHasUVs, bHasNormals, bHasTangents, PayloadSize);
     if (ShapeResult != EAssetFormatResult::Success)
     {
         return ShapeResult;
@@ -337,8 +394,15 @@ EAssetFormatResult EncodeAssetFile(const FAssetId Id, const StringView Path, con
             return EAssetFormatResult::InvalidPayload;
         }
     }
+    for (const Math::Vector4f& Tangent : Mesh.Tangents)
+    {
+        if (!IsValidAssetMeshTangent(Tangent))
+        {
+            return EAssetFormatResult::InvalidPayload;
+        }
+    }
     Array<uint8> Candidate(Out.GetAllocator());
-    const uint32 Version = bHasNormals ? MeshNormalsAssetFileVersion : (bHasUVs ? TexturedAssetFileVersion : AssetFileVersion);
+    const uint32 Version = bHasTangents ? MeshTangentsAssetFileVersion : (bHasNormals ? MeshNormalsAssetFileVersion : (bHasUVs ? TexturedAssetFileVersion : AssetFileVersion));
     const EAssetFormatResult Result = BeginEncoding(Id, GetMeshAssetTypeId(), Path, Version, PayloadSize, Candidate);
     if (Result != EAssetFormatResult::Success)
     {
@@ -350,7 +414,8 @@ EAssetFormatResult EncodeAssetFile(const FAssetId Id, const StringView Path, con
     uint8* PositionBytes = Payload + PairSize;
     if (bHasNormals)
     {
-        WriteUInt32(PositionBytes, bHasUVs ? MeshUVFlag : 0);
+        const uint32 Flags = (bHasUVs ? MeshUVFlag : 0u) | (bHasTangents ? MeshTangentFlag : 0u);
+        WriteUInt32(PositionBytes, Flags);
         PositionBytes += sizeof(uint32);
     }
     for (const Math::Vector3f& Position : Mesh.Positions)
@@ -370,7 +435,13 @@ EAssetFormatResult EncodeAssetFile(const FAssetId Id, const StringView Path, con
         WriteVector(NormalBytes, Normal);
         NormalBytes += VectorSize;
     }
-    uint8* IndexBytes = NormalBytes;
+    uint8* TangentBytes = NormalBytes;
+    for (const Math::Vector4f& Tangent : Mesh.Tangents)
+    {
+        WriteVector(TangentBytes, Tangent);
+        TangentBytes += Vector4Size;
+    }
+    uint8* IndexBytes = TangentBytes;
     for (const uint32 Index : Mesh.Indices)
     {
         WriteUInt32(IndexBytes, Index);
@@ -382,22 +453,74 @@ EAssetFormatResult EncodeAssetFile(const FAssetId Id, const StringView Path, con
 
 EAssetFormatResult EncodeAssetFile(const FAssetId Id, const StringView Path, const FMaterialAssetData& Material, Array<uint8>& Out) noexcept
 {
-    if (!IsValidColor(Material.BaseColor))
+    if (!IsValidPBRMaterial(Material))
     {
         return EAssetFormatResult::InvalidPayload;
     }
-    const bool bHasTexture = Material.BaseColorTexture.IsValid();
     Array<uint8> Candidate(Out.GetAllocator());
-    const EAssetFormatResult Result = BeginEncoding(Id, GetMaterialAssetTypeId(), Path, bHasTexture ? TexturedAssetFileVersion : AssetFileVersion, VectorSize + (bHasTexture ? FUuid::ByteCount : 0), Candidate);
+    if (!NeedsPBRMaterialVersion(Material))
+    {
+        const bool bHasTexture = Material.BaseColorTexture.IsValid();
+        const EAssetFormatResult Result = BeginEncoding(Id, GetMaterialAssetTypeId(), Path, bHasTexture ? TexturedAssetFileVersion : AssetFileVersion, VectorSize + (bHasTexture ? FUuid::ByteCount : 0), Candidate);
+        if (Result != EAssetFormatResult::Success)
+        {
+            return Result;
+        }
+        uint8* const Payload = Candidate.Data() + PathOffset + Path.Size();
+        WriteVector(Payload, Material.BaseColor);
+        if (bHasTexture)
+        {
+            std::memcpy(Payload + VectorSize, Material.BaseColorTexture.GetUuid().GetBytes().Data(), FUuid::ByteCount);
+        }
+        Out = std::move(Candidate);
+        return EAssetFormatResult::Success;
+    }
+
+    const FAssetId Slots[] = {
+        Material.BaseColorTexture,
+        Material.MetallicRoughnessTexture,
+        Material.NormalTexture,
+        Material.OcclusionTexture,
+        Material.EmissiveTexture,
+    };
+    uint32 TextureFlags = 0;
+    std::size_t TextureCount = 0;
+    for (uint32 Bit = 0; Bit < 5u; ++Bit)
+    {
+        if (Slots[Bit].IsValid())
+        {
+            TextureFlags |= (1u << Bit);
+            ++TextureCount;
+        }
+    }
+    const std::size_t PayloadSize = PBRMaterialScalarHeaderSize + TextureCount * FUuid::ByteCount;
+    const EAssetFormatResult Result = BeginEncoding(Id, GetMaterialAssetTypeId(), Path, PBRMaterialAssetFileVersion, PayloadSize, Candidate);
     if (Result != EAssetFormatResult::Success)
     {
         return Result;
     }
-    uint8* const Payload = Candidate.Data() + PathOffset + Path.Size();
-    WriteVector(Payload, Material.BaseColor);
-    if (bHasTexture)
+    uint8* Cursor = Candidate.Data() + PathOffset + Path.Size();
+    WriteUInt32(Cursor, TextureFlags);
+    Cursor += sizeof(uint32);
+    WriteVector(Cursor, Material.BaseColor);
+    Cursor += VectorSize;
+    WriteFloat32(Cursor, Material.MetallicFactor);
+    Cursor += sizeof(uint32);
+    WriteFloat32(Cursor, Material.RoughnessFactor);
+    Cursor += sizeof(uint32);
+    WriteFloat32(Cursor, Material.NormalScale);
+    Cursor += sizeof(uint32);
+    WriteFloat32(Cursor, Material.OcclusionStrength);
+    Cursor += sizeof(uint32);
+    WriteVector(Cursor, Material.EmissiveFactor);
+    Cursor += VectorSize;
+    for (uint32 Bit = 0; Bit < 5u; ++Bit)
     {
-        std::memcpy(Payload + VectorSize, Material.BaseColorTexture.GetUuid().GetBytes().Data(), FUuid::ByteCount);
+        if ((TextureFlags & (1u << Bit)) != 0)
+        {
+            std::memcpy(Cursor, Slots[Bit].GetUuid().GetBytes().Data(), FUuid::ByteCount);
+            Cursor += FUuid::ByteCount;
+        }
     }
     Out = std::move(Candidate);
     return EAssetFormatResult::Success;
@@ -438,7 +561,8 @@ EAssetFormatResult DecodeAssetFile(const Span<const uint8> Bytes, FMeshAssetData
     {
         return Result;
     }
-    const bool bHasNormals = Version == MeshNormalsAssetFileVersion;
+    const bool bHasTangents = Version == MeshTangentsAssetFileVersion;
+    const bool bHasNormals = Version == MeshNormalsAssetFileVersion || bHasTangents;
     const std::size_t HeaderSize = bHasNormals ? MeshNormalsHeaderSize : PairSize;
     if (Payload.Size() < HeaderSize)
     {
@@ -446,14 +570,21 @@ EAssetFormatResult DecodeAssetFile(const Span<const uint8> Bytes, FMeshAssetData
     }
     const uint32 VertexCount = ReadUInt32(Payload.Data());
     const uint32 IndexCount = ReadUInt32(Payload.Data() + sizeof(uint32));
-    const uint32 Flags = bHasNormals ? ReadUInt32(Payload.Data() + PairSize) : 0;
-    if ((Flags & ~MeshUVFlag) != 0)
+    const uint32 Flags = bHasNormals ? ReadUInt32(Payload.Data() + PairSize) : 0u;
+    if (bHasTangents)
+    {
+        if ((Flags & ~(MeshUVFlag | MeshTangentFlag)) != 0 || (Flags & MeshTangentFlag) == 0)
+        {
+            return EAssetFormatResult::InvalidPayload;
+        }
+    }
+    else if ((Flags & ~MeshUVFlag) != 0)
     {
         return EAssetFormatResult::InvalidPayload;
     }
     const bool bHasUVs = Version == TexturedAssetFileVersion || (Flags & MeshUVFlag) != 0;
     std::size_t PayloadSize = 0;
-    const EAssetFormatResult ShapeResult = GetMeshPayloadSize(VertexCount, IndexCount, bHasUVs, bHasNormals, PayloadSize);
+    const EAssetFormatResult ShapeResult = GetMeshPayloadSize(VertexCount, IndexCount, bHasUVs, bHasNormals, bHasTangents, PayloadSize);
     if (ShapeResult != EAssetFormatResult::Success)
     {
         return ShapeResult;
@@ -466,7 +597,8 @@ EAssetFormatResult DecodeAssetFile(const Span<const uint8> Bytes, FMeshAssetData
     const uint8* const PositionBytes = Payload.Data() + HeaderSize;
     const uint8* const UVBytes = PositionBytes + VertexCount * VectorSize;
     const uint8* const NormalBytes = UVBytes + (bHasUVs ? VertexCount * PairSize : 0);
-    const uint8* const IndexBytes = NormalBytes + (bHasNormals ? VertexCount * VectorSize : 0);
+    const uint8* const TangentBytes = NormalBytes + (bHasNormals ? VertexCount * VectorSize : 0);
+    const uint8* const IndexBytes = TangentBytes + (bHasTangents ? VertexCount * Vector4Size : 0);
     for (uint32 Index = 0; Index < IndexCount; ++Index)
     {
         if (ReadUInt32(IndexBytes + Index * sizeof(uint32)) >= VertexCount)
@@ -479,7 +611,10 @@ EAssetFormatResult DecodeAssetFile(const Span<const uint8> Bytes, FMeshAssetData
     for (uint32 Vertex = 0; Vertex < VertexCount; ++Vertex)
     {
         const Math::Vector3f Position = ReadVector<Math::Vector3f>(PositionBytes + Vertex * VectorSize);
-        if (!IsFinite(Position) || (bHasUVs && !IsFinite(ReadVector<Math::Vector2f>(UVBytes + Vertex * PairSize))) || (bHasNormals && !IsValidAssetMeshNormal(ReadVector<Math::Vector3f>(NormalBytes + Vertex * VectorSize))))
+        if (!IsFinite(Position) ||
+            (bHasUVs && !IsFinite(ReadVector<Math::Vector2f>(UVBytes + Vertex * PairSize))) ||
+            (bHasNormals && !IsValidAssetMeshNormal(ReadVector<Math::Vector3f>(NormalBytes + Vertex * VectorSize))) ||
+            (bHasTangents && !IsValidAssetMeshTangent(ReadVector<Math::Vector4f>(TangentBytes + Vertex * Vector4Size))))
         {
             return EAssetFormatResult::InvalidPayload;
         }
@@ -501,7 +636,12 @@ EAssetFormatResult DecodeAssetFile(const Span<const uint8> Bytes, FMeshAssetData
     Candidate.Indices = Array<uint32>(Out.Indices.GetAllocator());
     Candidate.UVs = Array<Math::Vector2f>(Out.UVs.GetAllocator());
     Candidate.Normals = Array<Math::Vector3f>(Out.Normals.GetAllocator());
-    if (!Candidate.Positions.TryReserve(VertexCount) || !Candidate.Indices.TryReserve(IndexCount) || !Candidate.Positions.TryResize(VertexCount) || !Candidate.Indices.TryResize(IndexCount) || (bHasUVs && (!Candidate.UVs.TryReserve(VertexCount) || !Candidate.UVs.TryResize(VertexCount))) || (bHasNormals && (!Candidate.Normals.TryReserve(VertexCount) || !Candidate.Normals.TryResize(VertexCount))))
+    Candidate.Tangents = Array<Math::Vector4f>(Out.Tangents.GetAllocator());
+    if (!Candidate.Positions.TryReserve(VertexCount) || !Candidate.Indices.TryReserve(IndexCount) ||
+        !Candidate.Positions.TryResize(VertexCount) || !Candidate.Indices.TryResize(IndexCount) ||
+        (bHasUVs && (!Candidate.UVs.TryReserve(VertexCount) || !Candidate.UVs.TryResize(VertexCount))) ||
+        (bHasNormals && (!Candidate.Normals.TryReserve(VertexCount) || !Candidate.Normals.TryResize(VertexCount))) ||
+        (bHasTangents && (!Candidate.Tangents.TryReserve(VertexCount) || !Candidate.Tangents.TryResize(VertexCount))))
     {
         return EAssetFormatResult::AllocationFailed;
     }
@@ -517,6 +657,10 @@ EAssetFormatResult DecodeAssetFile(const Span<const uint8> Bytes, FMeshAssetData
         if (bHasNormals)
         {
             Candidate.Normals[Vertex] = ReadVector<Math::Vector3f>(NormalBytes + Vertex * VectorSize);
+        }
+        if (bHasTangents)
+        {
+            Candidate.Tangents[Vertex] = ReadVector<Math::Vector4f>(TangentBytes + Vertex * Vector4Size);
         }
     }
     for (uint32 Index = 0; Index < IndexCount; ++Index)
@@ -536,16 +680,78 @@ EAssetFormatResult DecodeAssetFile(const Span<const uint8> Bytes, FMaterialAsset
     {
         return Result;
     }
-    const bool bHasTexture = Version == TexturedAssetFileVersion;
-    if (Payload.Size() != VectorSize + (bHasTexture ? FUuid::ByteCount : 0))
+    FMaterialAssetData Candidate;
+    if (Version == AssetFileVersion || Version == TexturedAssetFileVersion)
+    {
+        const bool bHasTexture = Version == TexturedAssetFileVersion;
+        if (Payload.Size() != VectorSize + (bHasTexture ? FUuid::ByteCount : 0))
+        {
+            return EAssetFormatResult::InvalidPayload;
+        }
+        Candidate.BaseColor = ReadVector<Math::Vector3f>(Payload.Data());
+        if (!IsValidColor(Candidate.BaseColor) || (bHasTexture && !ReadId(Payload.Data() + VectorSize, Candidate.BaseColorTexture)))
+        {
+            return EAssetFormatResult::InvalidPayload;
+        }
+        Out = Candidate;
+        return EAssetFormatResult::Success;
+    }
+    if (Version != PBRMaterialAssetFileVersion || Payload.Size() < PBRMaterialScalarHeaderSize)
     {
         return EAssetFormatResult::InvalidPayload;
     }
-    FMaterialAssetData Candidate;
-    Candidate.BaseColor = ReadVector<Math::Vector3f>(Payload.Data());
-    if (!IsValidColor(Candidate.BaseColor) || (bHasTexture && !ReadId(Payload.Data() + VectorSize, Candidate.BaseColorTexture)))
+    const uint8* Cursor = Payload.Data();
+    const uint32 TextureFlags = ReadUInt32(Cursor);
+    Cursor += sizeof(uint32);
+    if ((TextureFlags & ~MaterialAllTextureFlags) != 0)
     {
         return EAssetFormatResult::InvalidPayload;
+    }
+    std::size_t TextureCount = 0;
+    for (uint32 Bit = 0; Bit < 5u; ++Bit)
+    {
+        if ((TextureFlags & (1u << Bit)) != 0)
+        {
+            ++TextureCount;
+        }
+    }
+    if (Payload.Size() != PBRMaterialScalarHeaderSize + TextureCount * FUuid::ByteCount)
+    {
+        return EAssetFormatResult::InvalidPayload;
+    }
+    Candidate.BaseColor = ReadVector<Math::Vector3f>(Cursor);
+    Cursor += VectorSize;
+    Candidate.MetallicFactor = ReadFloat32(Cursor);
+    Cursor += sizeof(uint32);
+    Candidate.RoughnessFactor = ReadFloat32(Cursor);
+    Cursor += sizeof(uint32);
+    Candidate.NormalScale = ReadFloat32(Cursor);
+    Cursor += sizeof(uint32);
+    Candidate.OcclusionStrength = ReadFloat32(Cursor);
+    Cursor += sizeof(uint32);
+    Candidate.EmissiveFactor = ReadVector<Math::Vector3f>(Cursor);
+    Cursor += VectorSize;
+    if (!IsValidPBRMaterial(Candidate))
+    {
+        return EAssetFormatResult::InvalidPayload;
+    }
+    FAssetId* const SlotTargets[] = {
+        &Candidate.BaseColorTexture,
+        &Candidate.MetallicRoughnessTexture,
+        &Candidate.NormalTexture,
+        &Candidate.OcclusionTexture,
+        &Candidate.EmissiveTexture,
+    };
+    for (uint32 Bit = 0; Bit < 5u; ++Bit)
+    {
+        if ((TextureFlags & (1u << Bit)) != 0)
+        {
+            if (!ReadId(Cursor, *SlotTargets[Bit]))
+            {
+                return EAssetFormatResult::InvalidPayload;
+            }
+            Cursor += FUuid::ByteCount;
+        }
     }
     Out = Candidate;
     return EAssetFormatResult::Success;

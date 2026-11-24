@@ -64,7 +64,7 @@ Test("preview captures transitive sources, preserves their relative paths and de
     const SourceMap = WriteShaderSnapshot(Snapshot, Inputs);
     const Copied = Path.join(Snapshot, "Shading", "PreviewTint.lsi");
     Assert.equal(SourceMap.get(Copied), Indirect);
-    Assert.equal(Inputs.length, 9);
+    Assert.equal(Inputs.length, 10);
     Assert.equal(await Fs.readFile(Copied, "utf8"), await Fs.readFile(Indirect, "utf8"));
     Assert.equal(ShaderInputsMatch(Sources, Inputs), true);
 
@@ -149,13 +149,13 @@ Test("preview accepts only validated ABI-compatible candidates and keeps the off
         });
     });
     await Context.test("rejects a changed descriptor binding", async () => {
-        await Preview("abi_incompatible", { MaterialEdit: OriginalMaterial.replace("register(t1, space1)", "register(t4, space1)") });
+        await Preview("abi_incompatible", { MaterialEdit: OriginalMaterial.replace("register(t1, space1)", "register(t7, space1)") });
     });
     await Context.test("rejects a changed uniform member layout", async () => {
         await Preview("abi_incompatible", { ViewEdit: OriginalView.replace("float4 LightRadiance;", "float3 LightRadiance;") });
     });
     await Context.test("rejects a changed stage input location", async () => {
-        await Preview("abi_incompatible", { Edit: Original.replace("vk::location(3)", "vk::location(4)") });
+        await Preview("abi_incompatible", { Edit: Original.replace("vk::location(4)", "vk::location(5)") });
     });
     await Context.test("rejects changed interpolation decorations", async () => {
         await Preview("abi_incompatible", {
