@@ -1,0 +1,13 @@
+#ifndef LE_SHADER_CONTRACTS_MATERIAL_BINDINGS_LSI
+#define LE_SHADER_CONTRACTS_MATERIAL_BINDINGS_LSI
+
+struct FMaterialUniforms
+{
+    float4 BaseColorFactor;
+};
+
+ConstantBuffer<FMaterialUniforms> MaterialUniforms : register(b0, space1);
+Texture2D BaseColorTexture : register(t1, space1);
+SamplerState MaterialSampler : register(s2, space1);
+
+#endif

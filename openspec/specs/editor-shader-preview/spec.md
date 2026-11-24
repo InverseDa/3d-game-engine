@@ -8,11 +8,11 @@
 
 ### Requirement: 手动编译 BasePass 像素 Shader
 
-已配置 Shader 源码的 Win64 Vulkan Editor SHALL 在 F7 按下时后台编译 `BasePassShadowPS.lsf` 的 `MainPS` 及其递归 include。编译期间 Editor SHALL 继续处理输入并使用当前管线绘制。
+已配置 Shader 源码的 Win64 Vulkan Editor SHALL 在 F7 按下时后台编译 `Engine/Shaders/Passes/BasePassPS.lsf` 的 `MainPS` 及其在 `Engine/Shaders/` 内的递归 include（含 `Common/`、`Contracts/`、`Shading/`）。编译期间 Editor SHALL 继续处理输入并使用当前管线绘制。
 
 #### Scenario: 修改间接 include 后预览
 
-- **WHEN** 开发者或 AI 修改 `MainPS` 使用的间接 include 并按 F7
+- **WHEN** 开发者或 AI 修改 `Engine/Shaders/Shading/` 或 `Engine/Shaders/Common/` 中被 `MainPS` 使用的间接 include 并按 F7
 - **THEN** 本次请求使用更新后的 include，Editor 可在编译期间继续出图
 
 #### Scenario: 同一请求尚未结束

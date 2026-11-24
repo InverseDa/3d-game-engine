@@ -357,9 +357,14 @@ EWorldRenderSnapshotBuildResult FWorldRenderer::BuildSnapshot(const FWorld& Worl
     {
         return Fail(EWorldRenderSnapshotBuildResult::InvalidCameraTransform, 0, PrimaryCameraId);
     }
-    if (Context.CameraOverride.PrimitiveId == PrimaryCameraId && !TryBuildViewMatrix(Context.CameraOverride.CameraToWorld, View))
+    Math::Matrix4f ActiveCameraToWorld = CameraToWorld;
+    if (Context.CameraOverride.PrimitiveId == PrimaryCameraId)
     {
-        return Fail(EWorldRenderSnapshotBuildResult::InvalidCameraTransform, 0, PrimaryCameraId);
+        ActiveCameraToWorld = Context.CameraOverride.CameraToWorld;
+        if (!TryBuildViewMatrix(ActiveCameraToWorld, View))
+        {
+            return Fail(EWorldRenderSnapshotBuildResult::InvalidCameraTransform, 0, PrimaryCameraId);
+        }
     }
     if (!TryBuildProjectionMatrix(CameraComponents[PrimaryCameraIndex], Context.ViewportWidth, Context.ViewportHeight, Projection))
     {
@@ -385,6 +390,7 @@ EWorldRenderSnapshotBuildResult FWorldRenderer::BuildSnapshot(const FWorld& Worl
     CameraProxy.View = View;
     CameraProxy.Projection = Projection;
     CameraProxy.ViewProjection = ViewProjection;
+    CameraProxy.WorldPosition = Math::Vector3f(ActiveCameraToWorld(0, 3), ActiveCameraToWorld(1, 3), ActiveCameraToWorld(2, 3));
     CameraProxy.ViewportWidth = Context.ViewportWidth;
     CameraProxy.ViewportHeight = Context.ViewportHeight;
 

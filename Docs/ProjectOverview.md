@@ -24,6 +24,7 @@ E:\Projects\3d-game-engine
 │   ├── Builder/                # 构建工具
 │   │   └── LimitlessBuilder/   # TypeScript 构建系统
 │   ├── Content/                # 引擎内容资源
+│   ├── Shaders/                # 独立引擎着色器源码 (Common / Contracts / Shading / Passes)
 │   └── Source/
 │       ├── Runtime/            # 引擎运行时模块 (核心)
 │       └── ThirdParty/         # 第三方库
@@ -49,7 +50,7 @@ E:\Projects\3d-game-engine
 | **Reflection** | Reflection | 稳定 type/property IDs、owned runtime metadata registry、property bag、结构化二进制序列化与显式 provider 生命周期 | 14 | Core |
 | **RHI** | Render Hardware Interface | 渲染硬件接口，封装 Vulkan 底层对象 (Buffer、Texture、Pipeline、Swapchain、CommandList 等) | 27 | Core, Platform, Spdlog, Vulkan |
 | **RFG** | Render Frame Graph | 渲染帧图系统，负责 Pass 编排、资源屏障规划、依赖分析与执行调度 | 42 | Core, RHI |
-| **Renderer** | Renderer | 高层渲染器，定义 RenderPass / RenderPipeline / RenderView、Mesh/Material GPU payload 与正式 BasePass→Composite 管线，提供 CPU 资产到 GPU payload 的构造 | 24 | Core, Asset, RHI, RFG；私有 AssetFormat |
+| **Renderer** | Renderer | 高层渲染器，定义 RenderPass / RenderPipeline / RenderView、ShaderContracts、Mesh/Material GPU payload 与正式 BasePass→PostProcess HDR 管线，提供 CPU 资产到 GPU payload 与 Mipmap 构造 | 24 | Core, Asset, RHI, RFG；私有 AssetFormat |
 | **World** | World | Entity 生命周期、typed contiguous component storage、Transform hierarchy/dirty world-matrix cache、确定性 tick/deferred command boundary、单线程 native fixed/variable system schedule、Mesh/Material typed handles、primary camera 逻辑组件，以及显式 `FWorld` Reflection P0 provider | 10 | Core, Asset, Reflection |
 | **WorldRenderer** | World Renderer | 从 committed World 与同步 Asset registry 构建 frame-owned immutable render snapshot，选择相机、剔除并确定性排序 indexed mesh proxies | 4 | Core, Asset, Renderer, World |
 | **FileSystem** | File System | 有界读文件、受限挂载目录访问、同目录原子写入 | 2 | Core |

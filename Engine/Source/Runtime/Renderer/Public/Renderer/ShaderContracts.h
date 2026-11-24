@@ -1,0 +1,71 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "RHI/RHITypes.h"
+
+#include <cstddef>
+#include <type_traits>
+
+namespace LE
+{
+
+namespace ShaderBindings
+{
+inline constexpr uint32 BasePassViewSet = 0;
+inline constexpr uint32 ViewUniformsBinding = 0;
+inline constexpr uint32 ShadowDepthBinding = 1;
+inline constexpr uint32 ShadowSamplerBinding = 2;
+
+inline constexpr uint32 BasePassMaterialSet = 1;
+inline constexpr uint32 MaterialUniformsBinding = 0;
+inline constexpr uint32 BaseColorTextureBinding = 1;
+inline constexpr uint32 MaterialSamplerBinding = 2;
+
+inline constexpr uint32 PostProcessSet = 0;
+inline constexpr uint32 PostProcessSceneColorBinding = 0;
+inline constexpr uint32 PostProcessSamplerBinding = 1;
+} // namespace ShaderBindings
+
+inline constexpr EPixelFormat SceneColorFormat = EPixelFormat::R16G16B16A16_FLOAT;
+inline constexpr EPixelFormat SceneDepthFormat = EPixelFormat::D32_FLOAT;
+
+// Mirrors Engine/Shaders/Contracts/ViewBindings.lsi (Set 0, Binding 0).
+struct alignas(16) FViewUniforms
+{
+    Math::Matrix4f ViewProjection = Math::Matrix4f::Identity();
+    Math::Vector4f CameraWorldPosition{0.0f, 0.0f, 0.0f, 1.0f};
+    Math::Vector4f LightDirectionAndEnabled{};
+    Math::Vector4f LightRadiance{};
+    Math::Matrix4f ShadowWorldToLight = Math::Matrix4f::Identity();
+    Math::Vector4f ShadowParams{}; // x: DepthBias, yz: InvShadowResolution, w: ShadowEnabled
+};
+
+static_assert(sizeof(FViewUniforms) == 192, "FViewUniforms must match ViewBindings.lsi (192 bytes)");
+static_assert(offsetof(FViewUniforms, CameraWorldPosition) == 64);
+static_assert(offsetof(FViewUniforms, LightDirectionAndEnabled) == 80);
+static_assert(offsetof(FViewUniforms, LightRadiance) == 96);
+static_assert(offsetof(FViewUniforms, ShadowWorldToLight) == 112);
+static_assert(offsetof(FViewUniforms, ShadowParams) == 176);
+static_assert(std::is_trivially_copyable<FViewUniforms>::value);
+
+// Mirrors Engine/Shaders/Contracts/MaterialBindings.lsi (Set 1, Binding 0).
+struct alignas(16) FMaterialUniforms
+{
+    Math::Vector4f BaseColorFactor{1.0f, 1.0f, 1.0f, 1.0f};
+};
+
+static_assert(sizeof(FMaterialUniforms) == 16, "FMaterialUniforms must match MaterialBindings.lsi (16 bytes)");
+static_assert(std::is_trivially_copyable<FMaterialUniforms>::value);
+
+// Mirrors Engine/Shaders/Contracts/ObjectConstants.lsi (Push Constant, 112 bytes <= 128B).
+struct alignas(16) FObjectConstants
+{
+    Math::Matrix4f LocalToWorld = Math::Matrix4f::Identity();
+    Math::Vector4f NormalToWorldRows[3]{}; // NormalToWorldRows[0].w = bHasNormals (1.0 or 0.0)
+};
+
+static_assert(sizeof(FObjectConstants) == 112, "FObjectConstants must match ObjectConstants.lsi (112 bytes)");
+static_assert(offsetof(FObjectConstants, NormalToWorldRows) == 64);
+static_assert(std::is_trivially_copyable<FObjectConstants>::value);
+
+} // namespace LE

@@ -291,7 +291,7 @@ bool FVulkanRHICommandList::BeginChecked()
     bExecutable = false;
     CurrentPipeline = nullptr;
     bInsideRendering = false;
-    bUploadCopied = false;
+    NextUploadMipLevel = 0;
     bUploadComplete = false;
     UploadTexture = nullptr;
     ActiveRenderingSignature.Reset();
@@ -342,8 +342,9 @@ bool FVulkanRHICommandList::TextureUploadBarrier(FRHITexture* Texture, ERHIResou
         return false;
     }
 
+    const uint32 MipLevels = Image->GetDesc().MipLevels;
     const bool bStart = Before == ERHIResourceState::Undefined && After == ERHIResourceState::CopyDestination && UploadTexture == nullptr;
-    const bool bFinish = Before == ERHIResourceState::CopyDestination && After == ERHIResourceState::ShaderResource && UploadTexture == Image && bUploadCopied;
+    const bool bFinish = Before == ERHIResourceState::CopyDestination && After == ERHIResourceState::ShaderResource && UploadTexture == Image && NextUploadMipLevel == MipLevels;
     if (!bStart && !bFinish)
     {
         return false;
@@ -364,18 +365,22 @@ bool FVulkanRHICommandList::TextureUploadBarrier(FRHITexture* Texture, ERHIResou
     Barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     Barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     Barrier.image = Image->Image;
-    Barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    Barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, MipLevels, 0, 1};
     vkCmdPipelineBarrier(Handle, Source.PipelineStages, Destination.PipelineStages, 0, 0, nullptr, 0, nullptr, 1, &Barrier);
     UploadTexture = bStart ? Image : nullptr;
+    if (bStart)
+    {
+        NextUploadMipLevel = 0;
+    }
     bUploadComplete = bFinish;
     return true;
 }
 
-bool FVulkanRHICommandList::CopyBufferToTexture2D(FRHIBuffer* Source, FRHITexture* Destination, uint64 SourceOffset)
+bool FVulkanRHICommandList::CopyBufferToTexture2D(FRHIBuffer* Source, FRHITexture* Destination, uint64 SourceOffset, uint32 MipLevel)
 {
     auto* const Buffer = dynamic_cast<FVulkanRHIBuffer*>(Source);
     auto* const Image = dynamic_cast<FVulkanRHITexture*>(Destination);
-    if (!bRecording || bInsideRendering || bUploadCopied || Image == nullptr || Image != UploadTexture || Buffer == nullptr || Buffer->Device != Device || Buffer->Buffer == VK_NULL_HANDLE || Buffer->Memory == VK_NULL_HANDLE || Buffer->MappedPtr != nullptr || !IsBufferToTexture2DCopyValid(Buffer->GetDesc(), Image->GetDesc(), SourceOffset))
+    if (!bRecording || bInsideRendering || Image == nullptr || Image != UploadTexture || MipLevel != NextUploadMipLevel || Buffer == nullptr || Buffer->Device != Device || Buffer->Buffer == VK_NULL_HANDLE || Buffer->Memory == VK_NULL_HANDLE || Buffer->MappedPtr != nullptr || !IsBufferToTexture2DCopyValid(Buffer->GetDesc(), Image->GetDesc(), SourceOffset, MipLevel))
     {
         return false;
     }
@@ -383,10 +388,10 @@ bool FVulkanRHICommandList::CopyBufferToTexture2D(FRHIBuffer* Source, FRHITextur
     const FRHITextureDesc& Desc = Image->GetDesc();
     VkBufferImageCopy Region{};
     Region.bufferOffset = SourceOffset;
-    Region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    Region.imageExtent = {Desc.Width, Desc.Height, 1};
+    Region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, MipLevel, 0, 1};
+    Region.imageExtent = {CalculateMipDimension(Desc.Width, MipLevel), CalculateMipDimension(Desc.Height, MipLevel), 1};
     vkCmdCopyBufferToImage(Handle, Buffer->Buffer, Image->Image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &Region);
-    bUploadCopied = true;
+    ++NextUploadMipLevel;
     return true;
 }
 

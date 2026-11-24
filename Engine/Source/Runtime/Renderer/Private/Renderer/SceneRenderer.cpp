@@ -1,23 +1,21 @@
 #include "Renderer/SceneRenderer.h"
 
-#include "Renderer/BasePassCompositePipeline.h"
-#include "Renderer/Passes/DirectionalShadow.h"
-#include "Renderer/RenderAssetProvider.h"
-#include "Renderer/RenderResourceOwnership.h"
-#include "Renderer/Renderer.h"
 #include "RHI/RHIBindGroup.h"
 #include "RHI/RHIPipeline.h"
 #include "RHI/RHISampler.h"
 #include "RHI/RHIShader.h"
 #include "RHI/RHITexture.h"
+#include "Renderer/BasePass.h"
+#include "Renderer/SceneRenderPipeline.h"
+#include "Renderer/RenderAssetProvider.h"
+#include "Renderer/RenderResourceOwnership.h"
+#include "Renderer/Renderer.h"
+#include "Renderer/ShaderContracts.h"
 
 namespace LE
 {
 namespace
 {
-
-constexpr EPixelFormat SceneColorFormat = EPixelFormat::B8G8R8A8_SRGB;
-constexpr EPixelFormat SceneDepthFormat = EPixelFormat::D32_FLOAT;
 
 UniquePtr<FRHIShader> CreateShader(FRHIDevice& Device, const EShaderStage Stage, const FSceneShaderBytecode& Bytecode)
 {
@@ -30,8 +28,7 @@ UniquePtr<FRHIShader> CreateShader(FRHIDevice& Device, const EShaderStage Stage,
 }
 
 UniquePtr<FRHIPipeline_Graphics> CreateBasePassPipeline(FRHIDevice& Device, FRHIShader& VertexShader, FRHIShader& PixelShader,
-                                                       FRHIBindGroupLayout& MaterialLayout, FRHIBindGroupLayout& LightLayout,
-                                                       FRHIBindGroupLayout* ShadowLayout)
+                                                       FRHIBindGroupLayout& ViewLayout, FRHIBindGroupLayout& MaterialLayout)
 {
     FRHIPipelineDesc_Graphics Desc;
     if (!Desc.Name.TryAssign("BasePassPipeline") ||
@@ -40,8 +37,7 @@ UniquePtr<FRHIPipeline_Graphics> CreateBasePassPipeline(FRHIDevice& Device, FRHI
         !Desc.VertexAttributes.TryPushBack({1, 0, EPixelFormat::R32G32B32_FLOAT, offsetof(FBasePassVertex, Color)}) ||
         !Desc.VertexAttributes.TryPushBack({2, 0, EPixelFormat::R32G32_FLOAT, offsetof(FBasePassVertex, UV)}) ||
         !Desc.VertexAttributes.TryPushBack({3, 0, EPixelFormat::R32G32B32_FLOAT, offsetof(FBasePassVertex, Normal)}) ||
-        !Desc.BindGroupLayouts.TryPushBack(&MaterialLayout) || !Desc.BindGroupLayouts.TryPushBack(&LightLayout) ||
-        (ShadowLayout != nullptr && !Desc.BindGroupLayouts.TryPushBack(ShadowLayout)))
+        !Desc.BindGroupLayouts.TryPushBack(&ViewLayout) || !Desc.BindGroupLayouts.TryPushBack(&MaterialLayout))
     {
         return {};
     }
@@ -57,48 +53,51 @@ UniquePtr<FRHIPipeline_Graphics> CreateBasePassPipeline(FRHIDevice& Device, FRHI
     Desc.RasterizerState.FillMode = EFillMode::Solid;
     Desc.BlendState.bEnable = false;
     Desc.PushConstants.StageFlags = EShaderStage::Vertex | EShaderStage::Pixel;
-    Desc.PushConstants.Size = sizeof(FBasePassObjectConstants);
+    Desc.PushConstants.Size = sizeof(FObjectConstants);
     return OwnRHI(Device.CreateGraphicsPipeline(Desc));
 }
 
-UniquePtr<FRHIBindGroupLayout> CreateCompositeLayout(FRHIDevice& Device)
+UniquePtr<FRHIBindGroupLayout> CreatePostProcessLayout(FRHIDevice& Device)
 {
     FRHIBindGroupLayoutDesc Desc;
-    Desc.SetIndex = 0;
-    if (!Desc.Name.TryAssign("CompositeSceneColorLayout") ||
-        !Desc.Bindings.TryPushBack({0, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel}) ||
-        !Desc.Bindings.TryPushBack({1, 1, ERHIBindGroupItemType::Sampler, EShaderStage::Pixel}))
+    Desc.SetIndex = ShaderBindings::PostProcessSet;
+    if (!Desc.Name.TryAssign("PostProcessSceneColorLayout") ||
+        !Desc.Bindings.TryPushBack({ShaderBindings::PostProcessSceneColorBinding, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel}) ||
+        !Desc.Bindings.TryPushBack({ShaderBindings::PostProcessSamplerBinding, 1, ERHIBindGroupItemType::Sampler, EShaderStage::Pixel}))
     {
         return {};
     }
     return OwnRHI(Device.CreateBindGroupLayout(Desc));
 }
 
-UniquePtr<FRHISampler> CreateCompositeSampler(FRHIDevice& Device)
+UniquePtr<FRHISampler> CreatePostProcessSampler(FRHIDevice& Device)
 {
     FRHISamplerDesc Desc;
-    if (!Desc.Name.TryAssign("RFGSceneColorSampler"))
+    if (!Desc.Name.TryAssign("PostProcessSceneColorSampler"))
     {
         return {};
     }
+    Desc.MinFilter = ESamplerFilter::Linear;
+    Desc.MagFilter = ESamplerFilter::Linear;
+    Desc.MipmapMode = ESamplerMipmapMode::Nearest;
     Desc.AddressU = ESamplerAddressMode::ClampToEdge;
     Desc.AddressV = ESamplerAddressMode::ClampToEdge;
     Desc.AddressW = ESamplerAddressMode::ClampToEdge;
     return OwnRHI(Device.CreateSampler(Desc));
 }
 
-UniquePtr<FRHIBindGroup> CreateCompositeBinding(FRHIDevice& Device, FRHIBindGroupLayout& Layout, FRHISampler& Sampler,
-                                                FRHITextureView& ColorView)
+UniquePtr<FRHIBindGroup> CreatePostProcessBinding(FRHIDevice& Device, FRHIBindGroupLayout& Layout, FRHISampler& Sampler,
+                                                  FRHITextureView& ColorView)
 {
     FRHIBindGroupDesc Desc;
     Desc.Layout = &Layout;
     FRHIBindGroupItem Image;
-    Image.Binding = 0;
+    Image.Binding = ShaderBindings::PostProcessSceneColorBinding;
     Image.TextureView = &ColorView;
     FRHIBindGroupItem Sampling;
-    Sampling.Binding = 1;
+    Sampling.Binding = ShaderBindings::PostProcessSamplerBinding;
     Sampling.Sampler = &Sampler;
-    if (!Desc.Name.TryAssign("CompositeSceneColorBindGroup") ||
+    if (!Desc.Name.TryAssign("PostProcessSceneColorBindGroup") ||
         !Desc.Items.TryPushBack(Image) || !Desc.Items.TryPushBack(Sampling))
     {
         return {};
@@ -106,11 +105,11 @@ UniquePtr<FRHIBindGroup> CreateCompositeBinding(FRHIDevice& Device, FRHIBindGrou
     return OwnRHI(Device.CreateBindGroup(Desc));
 }
 
-UniquePtr<FRHIPipeline_Graphics> CreateCompositePipeline(FRHIDevice& Device, FRHIShader& VertexShader, FRHIShader& PixelShader,
-                                                         FRHIBindGroupLayout& Layout, const EPixelFormat Format)
+UniquePtr<FRHIPipeline_Graphics> CreatePostProcessPipeline(FRHIDevice& Device, FRHIShader& VertexShader, FRHIShader& PixelShader,
+                                                           FRHIBindGroupLayout& Layout, const EPixelFormat Format)
 {
     FRHIPipelineDesc_Graphics Desc;
-    if (!Desc.Name.TryAssign("CompositePipeline") || !Desc.BindGroupLayouts.TryPushBack(&Layout))
+    if (!Desc.Name.TryAssign("PostProcessPipeline") || !Desc.BindGroupLayouts.TryPushBack(&Layout))
     {
         return {};
     }
@@ -133,8 +132,8 @@ struct FSceneTargets
     UniquePtr<FRHITexture> Depth;
     UniquePtr<FRHITextureView> ColorView;
     UniquePtr<FRHITextureView> DepthView;
-    UniquePtr<FRHIBindGroup> CompositeBinding;
-    UniquePtr<FRHIPipeline_Graphics> CompositePipeline;
+    UniquePtr<FRHIBindGroup> PostProcessBinding;
+    UniquePtr<FRHIPipeline_Graphics> PostProcessPipeline;
     FSceneRenderTargetDesc Target;
 };
 
@@ -185,8 +184,7 @@ struct FSceneRenderer::FState
         {
             return EResult::ShaderCreationFailed;
         }
-        Candidate->Pipeline = CreateBasePassPipeline(Device, *BasePassVertex, *Candidate->Shader, *MaterialLayout,
-                                                      *FrameLighting.GetLayout(), ShadowMaps.GetLayout());
+        Candidate->Pipeline = CreateBasePassPipeline(Device, *BasePassVertex, *Candidate->Shader, *ShadowMaps.GetLayout(), *MaterialLayout);
         if (!Candidate->Pipeline)
         {
             return EResult::PipelineCreationFailed;
@@ -229,9 +227,9 @@ struct FSceneRenderer::FState
         {
             return {};
         }
-        Candidate->CompositeBinding = CreateCompositeBinding(Device, *CompositeLayout, *CompositeSampler, *Candidate->ColorView);
-        Candidate->CompositePipeline = CreateCompositePipeline(Device, *CompositeVertex, *CompositePixel, *CompositeLayout, Target.Format);
-        if (!Candidate->CompositeBinding || !Candidate->CompositePipeline)
+        Candidate->PostProcessBinding = CreatePostProcessBinding(Device, *PostProcessLayout, *PostProcessSampler, *Candidate->ColorView);
+        Candidate->PostProcessPipeline = CreatePostProcessPipeline(Device, *PostProcessVertex, *PostProcessPixel, *PostProcessLayout, Target.Format);
+        if (!Candidate->PostProcessBinding || !Candidate->PostProcessPipeline)
         {
             return {};
         }
@@ -242,13 +240,12 @@ struct FSceneRenderer::FState
     FRHIDevice& Device;
     FRenderFrameScheduler* FrameScheduler = nullptr;
     UniquePtr<FRHIShader> BasePassVertex;
-    UniquePtr<FRHIShader> CompositeVertex;
-    UniquePtr<FRHIShader> CompositePixel;
+    UniquePtr<FRHIShader> PostProcessVertex;
+    UniquePtr<FRHIShader> PostProcessPixel;
     UniquePtr<FRHIShader> ShadowDepthVertex;
     UniquePtr<FRHIBindGroupLayout> MaterialLayout;
-    UniquePtr<FRHIBindGroupLayout> CompositeLayout;
-    UniquePtr<FRHISampler> CompositeSampler;
-    FBasePassFrameLighting FrameLighting;
+    UniquePtr<FRHIBindGroupLayout> PostProcessLayout;
+    UniquePtr<FRHISampler> PostProcessSampler;
     FDirectionalShadowMaps ShadowMaps;
     UniquePtr<FBasePassShaderPipeline> BasePass;
     UniquePtr<FSceneTargets> Targets;
@@ -270,23 +267,27 @@ bool FSceneRenderer::Initialize(FRHIDevice& Device, const FSceneRenderShaders& S
         return false;
     }
     Candidate->BasePassVertex = CreateShader(Device, EShaderStage::Vertex, Shaders.BasePassVertex);
-    Candidate->CompositeVertex = CreateShader(Device, EShaderStage::Vertex, Shaders.CompositeVertex);
-    Candidate->CompositePixel = CreateShader(Device, EShaderStage::Pixel, Shaders.CompositePixel);
+    Candidate->PostProcessVertex = CreateShader(Device, EShaderStage::Vertex, Shaders.PostProcessVertex);
+    Candidate->PostProcessPixel = CreateShader(Device, EShaderStage::Pixel, Shaders.PostProcessPixel);
     Candidate->MaterialLayout = OwnRHI(CreateBasePassMaterialLayout(Device));
-    Candidate->CompositeLayout = CreateCompositeLayout(Device);
-    Candidate->CompositeSampler = CreateCompositeSampler(Device);
-    if (!Candidate->BasePassVertex || !Candidate->CompositeVertex || !Candidate->CompositePixel ||
-        !Candidate->MaterialLayout || !Candidate->CompositeLayout || !Candidate->CompositeSampler || !Candidate->FrameLighting.Initialize(Device))
+    Candidate->PostProcessLayout = CreatePostProcessLayout(Device);
+    Candidate->PostProcessSampler = CreatePostProcessSampler(Device);
+    if (!Candidate->BasePassVertex || !Candidate->PostProcessVertex || !Candidate->PostProcessPixel ||
+        !Candidate->MaterialLayout || !Candidate->PostProcessLayout || !Candidate->PostProcessSampler)
     {
         return false;
     }
     if (!Shaders.ShadowDepthVertex.Code.IsEmpty())
     {
         Candidate->ShadowDepthVertex = CreateShader(Device, EShaderStage::Vertex, Shaders.ShadowDepthVertex);
-        if (!Candidate->ShadowDepthVertex || !Candidate->ShadowMaps.Initialize(Device, *Candidate->ShadowDepthVertex))
+        if (!Candidate->ShadowDepthVertex)
         {
             return false;
         }
+    }
+    if (!Candidate->ShadowMaps.Initialize(Device, Candidate->ShadowDepthVertex.Get()))
+    {
+        return false;
     }
     if (Candidate->CreateBasePass(Shaders.BasePassPixel, Candidate->BasePass) != EBasePassPixelShaderInstallResult::Success)
     {
@@ -365,32 +366,26 @@ ERenderFrameRecordResult FSceneRenderer::RecordFrame(FRenderFrameScope& Frame, F
     }
     State->FrameScheduler = Frame.Scheduler;
     const FSceneTargets& Targets = *State->Targets;
-    FBasePassCompositePipelineDesc Desc;
+    FDirectionalShadowFrame ShadowFrame;
+    if (!State->ShadowMaps.PrepareFrame(Frame.GetSlotIndex(), Scene, ShadowFrame))
+    {
+        return ERenderFrameRecordResult::Error;
+    }
+    FDirectionalShadowPass ShadowPass(ShadowFrame);
+    FSceneRenderPipelineDesc Desc;
+    Desc.ShadowPass = &ShadowPass;
     Desc.BasePassResources.SceneColorTexture = Targets.Color.Get();
     Desc.BasePassResources.SceneColorView = Targets.ColorView.Get();
     Desc.BasePassResources.SceneDepthTexture = Targets.Depth.Get();
     Desc.BasePassResources.SceneDepthView = Targets.DepthView.Get();
     Desc.BasePassResources.Pipeline = State->BasePass->Pipeline.Get();
-    if (!State->FrameLighting.WriteSlot(Frame.GetSlotIndex(), {Scene.Lights.Data(), Scene.Lights.Size()}, Desc.BasePassResources.Light))
-    {
-        return ERenderFrameRecordResult::Error;
-    }
-    Desc.BackBufferView = Frame.GetBackBufferView();
-    Desc.CompositePipeline = Targets.CompositePipeline.Get();
-    Desc.CompositeBindGroup = Targets.CompositeBinding.Get();
-    FDirectionalShadowFrame ShadowFrame;
-    const bool bHasShadowPass = State->ShadowMaps.GetLayout() != nullptr;
-    if (bHasShadowPass && !State->ShadowMaps.PrepareFrame(Frame.GetSlotIndex(), Scene, ShadowFrame))
-    {
-        return ERenderFrameRecordResult::Error;
-    }
-    FDirectionalShadowPass ShadowPass(ShadowFrame);
-    if (bHasShadowPass)
-    {
-        Desc.BasePassResources.Shadow = ShadowFrame.Receiver;
-        Desc.ShadowPass = &ShadowPass;
-    }
-    FBasePassCompositePipeline Pipeline(Desc);
+    Desc.BasePassResources.View = ShadowFrame.View;
+    Desc.PostProcessResources.SceneColorTexture = Targets.Color.Get();
+    Desc.PostProcessResources.SceneColorView = Targets.ColorView.Get();
+    Desc.PostProcessResources.BackBufferView = Frame.GetBackBufferView();
+    Desc.PostProcessResources.Pipeline = Targets.PostProcessPipeline.Get();
+    Desc.PostProcessResources.BindGroup = Targets.PostProcessBinding.Get();
+    FSceneRenderPipeline Pipeline(Desc);
 
     FRendererFrameContext Context;
     Context.FrameIndex = Frame.GetFrameIndex();

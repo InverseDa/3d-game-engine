@@ -1,0 +1,49 @@
+#ifndef LE_SHADER_SHADING_SHADOW_LSI
+#define LE_SHADER_SHADING_SHADOW_LSI
+
+#include "../Common/Math.lsi"
+
+float SampleDirectionalShadowPCF(
+    Texture2D<float> ShadowMap,
+    SamplerComparisonState CompareSampler,
+    float3 WorldPosition,
+    float4 WorldToLightRow0,
+    float4 WorldToLightRow1,
+    float4 WorldToLightRow2,
+    float4 WorldToLightRow3,
+    float4 ShadowParams)
+{
+    if (ShadowParams.w == 0.0)
+    {
+        return 1.0;
+    }
+    const float4 ShadowClip = TransformRowMajor4(
+        WorldToLightRow0,
+        WorldToLightRow1,
+        WorldToLightRow2,
+        WorldToLightRow3,
+        float4(WorldPosition, 1.0));
+    const float3 ShadowNdc = ShadowClip.xyz / ShadowClip.w;
+    if (any(abs(ShadowNdc.xy) > 1.0) || ShadowNdc.z < 0.0 || ShadowNdc.z > 1.0)
+    {
+        return 1.0;
+    }
+    const float2 BaseUv = ShadowNdc.xy * 0.5 + 0.5;
+    const float CompareDepth = ShadowNdc.z - ShadowParams.x;
+    const float2 TexelSize = ShadowParams.yz;
+
+    float Visibility = 0.0;
+    [unroll]
+    for (int OffsetY = -1; OffsetY <= 1; ++OffsetY)
+    {
+        [unroll]
+        for (int OffsetX = -1; OffsetX <= 1; ++OffsetX)
+        {
+            const float2 SampleUv = BaseUv + float2(OffsetX, OffsetY) * TexelSize;
+            Visibility += ShadowMap.SampleCmpLevelZero(CompareSampler, SampleUv, CompareDepth);
+        }
+    }
+    return Visibility / 9.0;
+}
+
+#endif

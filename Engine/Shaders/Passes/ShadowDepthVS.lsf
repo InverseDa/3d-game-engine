@@ -1,0 +1,22 @@
+#include "../Common/Math.lsi"
+
+struct FShadowObjectConstants
+{
+    float4 LocalToLightRow0;
+    float4 LocalToLightRow1;
+    float4 LocalToLightRow2;
+    float4 LocalToLightRow3;
+};
+
+[[vk::push_constant]]
+ConstantBuffer<FShadowObjectConstants> ShadowObject;
+
+float4 MainVS([[vk::location(0)]] float3 Position : POSITION) : SV_Position
+{
+    return TransformRowMajor4(
+        ShadowObject.LocalToLightRow0,
+        ShadowObject.LocalToLightRow1,
+        ShadowObject.LocalToLightRow2,
+        ShadowObject.LocalToLightRow3,
+        float4(Position, 1.0));
+}

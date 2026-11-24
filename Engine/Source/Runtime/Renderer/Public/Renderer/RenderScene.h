@@ -129,6 +129,7 @@ struct FRenderCameraProxy : public FRenderPrimitive
     Math::Matrix4f View = Math::Matrix4f::Identity();
     Math::Matrix4f Projection = Math::Matrix4f::Identity();
     Math::Matrix4f ViewProjection = Math::Matrix4f::Identity();
+    Math::Vector3f WorldPosition{};
     uint32 ViewportWidth = 0;
     uint32 ViewportHeight = 0;
 };

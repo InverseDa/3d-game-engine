@@ -8,6 +8,7 @@
 #include "Containers/String.h"
 #include "Containers/StringView.h"
 #include "Logger/Log.h"
+#include "Math/MathUtility.h"
 #include "Math/Matrix.h"
 #include "Math/Quaternion.h"
 #include "Math/Vector.h"

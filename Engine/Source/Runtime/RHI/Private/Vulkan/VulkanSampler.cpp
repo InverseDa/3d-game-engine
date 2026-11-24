@@ -108,6 +108,8 @@ FVulkanRHISampler::FVulkanRHISampler(FVulkanRHIDevice* InDevice, const FRHISampl
         return;
     }
 
+    this->Desc = ResolveSamplerAnisotropy(InDesc, this->Device->GetMaxSamplerAnisotropy());
+
     VkSamplerCreateInfo Info{};
     {
         Info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;

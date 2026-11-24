@@ -128,6 +128,7 @@ public:
     // ====== Dynamic Rendering
     bool bDynamicRenderingEnabled = false;
     bool bDynamicRenderingUsesKHR = false;
+    float MaxSamplerAnisotropy = 1.0f;
     PFN_vkCmdBeginRendering CmdBeginRendering = nullptr;
     PFN_vkCmdEndRendering CmdEndRendering = nullptr;
 
@@ -147,6 +148,7 @@ public:
 
 public:
     FRHIQueue* GetGraphicsQueue() const override;
+    float GetMaxSamplerAnisotropy() const noexcept override { return VkContext.MaxSamplerAnisotropy; }
 
 public:
     FRHIBuffer* CreateBuffer(const FRHIBufferDesc& Desc) override;
@@ -315,7 +317,7 @@ public:
     bool BeginChecked() override;
     bool EndChecked() override;
     bool TextureUploadBarrier(FRHITexture* Texture, ERHIResourceState Before, ERHIResourceState After) override;
-    bool CopyBufferToTexture2D(FRHIBuffer* Source, FRHITexture* Destination, uint64 SourceOffset) override;
+    bool CopyBufferToTexture2D(FRHIBuffer* Source, FRHITexture* Destination, uint64 SourceOffset = 0, uint32 MipLevel = 0) override;
 
 public:
     void BeginRenderPass(const FRHIRenderPassDesc& Desc) override;
@@ -351,7 +353,7 @@ private:
     bool bInsideRendering = false;
     bool bRecording = false;
     bool bExecutable = false;
-    bool bUploadCopied = false;
+    uint32 NextUploadMipLevel = 0;
     bool bUploadComplete = false;
     FVulkanRHITexture* UploadTexture = nullptr;
     FRHIRenderingAttachmentSignature ActiveRenderingSignature;

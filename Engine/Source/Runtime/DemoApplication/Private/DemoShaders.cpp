@@ -193,10 +193,10 @@ bool FDemoShaderBundle::Load(StringView ExecutableDirectory) noexcept
 {
     const String ShaderDirectory = JoinDemoPath(ExecutableDirectory, "Shaders/Vulkan");
     FDemoShaderBundle Candidate;
-    if (!LoadShader(ShaderDirectory.View(), "BasePassShadowVS.spv", SpirvVertexModel, VertexEntryPoint, Candidate.BasePassVertex) ||
-        !LoadShader(ShaderDirectory.View(), "BasePassShadowPS.spv", SpirvFragmentModel, FragmentEntryPoint, Candidate.BasePassPixel) ||
-        !LoadShader(ShaderDirectory.View(), "CompositeVS.spv", SpirvVertexModel, VertexEntryPoint, Candidate.CompositeVertex) ||
-        !LoadShader(ShaderDirectory.View(), "CompositePS.spv", SpirvFragmentModel, FragmentEntryPoint, Candidate.CompositePixel) ||
+    if (!LoadShader(ShaderDirectory.View(), "BasePassVS.spv", SpirvVertexModel, VertexEntryPoint, Candidate.BasePassVertex) ||
+        !LoadShader(ShaderDirectory.View(), "BasePassPS.spv", SpirvFragmentModel, FragmentEntryPoint, Candidate.BasePassPixel) ||
+        !LoadShader(ShaderDirectory.View(), "PostProcessVS.spv", SpirvVertexModel, VertexEntryPoint, Candidate.PostProcessVertex) ||
+        !LoadShader(ShaderDirectory.View(), "PostProcessPS.spv", SpirvFragmentModel, FragmentEntryPoint, Candidate.PostProcessPixel) ||
         !LoadShader(ShaderDirectory.View(), "ShadowDepthVS.spv", SpirvVertexModel, VertexEntryPoint, Candidate.ShadowDepthVertex))
     {
         return false;
@@ -210,8 +210,8 @@ FSceneRenderShaders FDemoShaderBundle::GetShaders() const noexcept
     return {
         DescribeShader(BasePassVertex, VertexEntryPoint),
         DescribeShader(BasePassPixel, FragmentEntryPoint),
-        DescribeShader(CompositeVertex, VertexEntryPoint),
-        DescribeShader(CompositePixel, FragmentEntryPoint),
+        DescribeShader(PostProcessVertex, VertexEntryPoint),
+        DescribeShader(PostProcessPixel, FragmentEntryPoint),
         DescribeShader(ShadowDepthVertex, VertexEntryPoint),
     };
 }

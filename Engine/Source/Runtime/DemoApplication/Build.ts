@@ -8,7 +8,7 @@ import {
 import { readFileSync, readdirSync } from "node:fs";
 import * as Path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BasePassShadowPixelShader, CreateVulkanShaderActions } from "../../../Builder/Source/Content/VulkanShaders.ts";
+import { BasePassPixelShader, CreateVulkanShaderActions } from "../../../Builder/Source/Content/VulkanShaders.ts";
 
 export default class DemoApplicationBuild extends ModuleBuild {
     public readonly Name = "DemoApplication";
@@ -33,13 +33,13 @@ export default class DemoApplicationBuild extends ModuleBuild {
             "WorldRenderer",
         );
         if (Target.TargetType === TargetType.Game || Target.TargetType === TargetType.Editor) {
-            const ShaderRoot = fileURLToPath(new URL("../../../Content/Shaders/", import.meta.url));
+            const ShaderRoot = fileURLToPath(new URL("../../../Shaders/", import.meta.url));
             Configuration.CustomActions.push(...CreateVulkanShaderActions(ShaderRoot, [
-                { Name: "BasePassShadowVS", Stage: "vert", EntryPoint: "MainVS" },
-                BasePassShadowPixelShader,
-                { Name: "CompositeVS", Stage: "vert", EntryPoint: "MainVS" },
-                { Name: "CompositePS", Stage: "frag", EntryPoint: "MainPS" },
-                { Name: "ShadowDepthVS", Stage: "vert", EntryPoint: "MainVS" },
+                { Name: "BasePassVS", Source: "Passes/BasePassVS.lsf", Stage: "vert", EntryPoint: "MainVS" },
+                BasePassPixelShader,
+                { Name: "PostProcessVS", Source: "Passes/PostProcessVS.lsf", Stage: "vert", EntryPoint: "MainVS" },
+                { Name: "PostProcessPS", Source: "Passes/PostProcessPS.lsf", Stage: "frag", EntryPoint: "MainPS" },
+                { Name: "ShadowDepthVS", Source: "Passes/ShadowDepthVS.lsf", Stage: "vert", EntryPoint: "MainVS" },
             ]));
         }
         if (Target.Platform === Platform.Win64 &&

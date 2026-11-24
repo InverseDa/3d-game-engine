@@ -60,11 +60,11 @@ const Target: Target = {
 
 Test("Demo shader actions stage each Vulkan shader and declare just its transitive includes", () => {
     const Expected = {
-        BasePassShadowVS: ["BasePassConstants.lsi", "BasePassVS.lsf"],
-        BasePassShadowPS: ["BasePassConstants.lsi", "BasePassPS.lsf"],
-        CompositeVS: [],
-        CompositePS: [],
-        ShadowDepthVS: [],
+        BasePassVS: ["Math.lsi", "ObjectConstants.lsi", "ViewBindings.lsi"],
+        BasePassPS: ["Lighting.lsi", "MaterialBindings.lsi", "Math.lsi", "ObjectConstants.lsi", "Shadow.lsi", "Surface.lsi", "ViewBindings.lsi"],
+        PostProcessVS: [],
+        PostProcessPS: ["ColorSpace.lsi", "PostProcessBindings.lsi"],
+        ShadowDepthVS: ["Math.lsi"],
     };
     for (const BuildTarget of [
         { Platform: Platform.Win64, Optimization: Optimization.Debug, TargetType: TargetType.Game },

@@ -1,0 +1,27 @@
+#ifndef LE_SHADER_SHADING_LIGHTING_LSI
+#define LE_SHADER_SHADING_LIGHTING_LSI
+
+#include "Surface.lsi"
+
+struct FDirectionalLightData
+{
+    float3 DirectionToLight;
+    float3 Radiance;
+    bool bEnabled;
+};
+
+float3 EvaluateDirectionalLambert(FSurfaceData Surface, FDirectionalLightData Light, float ShadowVisibility)
+{
+    if (!Light.bEnabled || !Surface.bReceivesLighting)
+    {
+        return Surface.BaseColor;
+    }
+    if (!Surface.bHasValidNormal)
+    {
+        return float3(0.0, 0.0, 0.0);
+    }
+    const float NdotL = saturate(dot(Surface.WorldNormal, Light.DirectionToLight));
+    return Surface.BaseColor * Light.Radiance * (NdotL * ShadowVisibility);
+}
+
+#endif

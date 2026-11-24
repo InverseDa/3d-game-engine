@@ -1,0 +1,13 @@
+#ifndef LE_SHADER_SHADING_SURFACE_LSI
+#define LE_SHADER_SHADING_SURFACE_LSI
+
+struct FSurfaceData
+{
+    float3 WorldPosition;
+    float3 WorldNormal;
+    float3 BaseColor;
+    bool bReceivesLighting;
+    bool bHasValidNormal;
+};
+
+#endif

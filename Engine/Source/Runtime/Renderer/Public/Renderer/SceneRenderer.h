@@ -20,9 +20,8 @@ struct FSceneRenderShaders
 {
     FSceneShaderBytecode BasePassVertex;
     FSceneShaderBytecode BasePassPixel;
-    FSceneShaderBytecode CompositeVertex;
-    FSceneShaderBytecode CompositePixel;
-    // Supply the shadow variants of BasePass when this vertex shader is present.
+    FSceneShaderBytecode PostProcessVertex;
+    FSceneShaderBytecode PostProcessPixel;
     FSceneShaderBytecode ShadowDepthVertex;
 };
 

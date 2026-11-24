@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import * as Fs from "node:fs";
 import * as Path from "node:path";
-import { BasePassShadowPixelShader, WalkVulkanShaderSources } from "./VulkanShaders.ts";
+import { BasePassPixelShader, WalkVulkanShaderSources } from "./VulkanShaders.ts";
 
 const MaxSourceFiles = 128;
 const MaxSourceFileBytes = 1024 * 1024;
@@ -42,7 +42,7 @@ function ReadSourceFile(File: string): Buffer {
 }
 
 export function CaptureShaderInputs(Root: string): ShaderInput[] {
-    const EntryFile = Path.join(Root, BasePassShadowPixelShader.Name + ".lsf");
+    const EntryFile = Path.join(Root, BasePassPixelShader.Source);
     const Inputs: ShaderInput[] = [];
     let TotalBytes = 0;
     WalkVulkanShaderSources(Root, EntryFile, (File, Relative) => {

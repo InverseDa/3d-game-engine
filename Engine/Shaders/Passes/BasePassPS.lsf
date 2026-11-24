@@ -1,0 +1,44 @@
+#include "../Common/Math.lsi"
+#include "../Contracts/ViewBindings.lsi"
+#include "../Contracts/MaterialBindings.lsi"
+#include "../Contracts/ObjectConstants.lsi"
+#include "../Shading/Surface.lsi"
+#include "../Shading/Lighting.lsi"
+#include "../Shading/Shadow.lsi"
+
+struct PSInput
+{
+    [[vk::location(0)]] float3 Color : COLOR0;
+    [[vk::location(1)]] float2 UV : TEXCOORD0;
+    [[vk::location(2)]] float3 WorldNormal : NORMAL0;
+    [[vk::location(3)]] float3 WorldPosition : TEXCOORD1;
+};
+
+float4 MainPS(PSInput Input) : SV_Target0
+{
+    const float3 SampledColor = BaseColorTexture.Sample(MaterialSampler, Input.UV).rgb;
+
+    FSurfaceData Surface;
+    Surface.WorldPosition = Input.WorldPosition;
+    Surface.BaseColor = Input.Color * MaterialUniforms.BaseColorFactor.rgb * SampledColor;
+    Surface.bReceivesLighting = ObjectConstants.NormalToWorldRow0.w != 0.0;
+    Surface.bHasValidNormal = TryNormalizeSafe(Input.WorldNormal, Surface.WorldNormal);
+
+    FDirectionalLightData Light;
+    Light.DirectionToLight = ViewUniforms.LightDirectionAndEnabled.xyz;
+    Light.Radiance = ViewUniforms.LightRadiance.rgb;
+    Light.bEnabled = ViewUniforms.LightDirectionAndEnabled.w != 0.0;
+
+    const float ShadowVisibility = SampleDirectionalShadowPCF(
+        ShadowDepthTexture,
+        ShadowCompareSampler,
+        Surface.WorldPosition,
+        ViewUniforms.ShadowWorldToLightRow0,
+        ViewUniforms.ShadowWorldToLightRow1,
+        ViewUniforms.ShadowWorldToLightRow2,
+        ViewUniforms.ShadowWorldToLightRow3,
+        ViewUniforms.ShadowParams);
+
+    const float3 LinearRadiance = EvaluateDirectionalLambert(Surface, Light, ShadowVisibility);
+    return float4(LinearRadiance, 1.0);
+}

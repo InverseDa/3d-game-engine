@@ -1,0 +1,7 @@
+#ifndef LE_SHADER_CONTRACTS_POSTPROCESS_BINDINGS_LSI
+#define LE_SHADER_CONTRACTS_POSTPROCESS_BINDINGS_LSI
+
+Texture2D SceneColorTexture : register(t0, space0);
+SamplerState SceneColorSampler : register(s1, space0);
+
+#endif

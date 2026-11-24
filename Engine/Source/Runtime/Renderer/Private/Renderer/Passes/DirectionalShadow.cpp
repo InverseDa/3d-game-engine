@@ -1,5 +1,6 @@
-#include "Renderer/Passes/DirectionalShadow.h"
+#include "Renderer/BasePass.h"
 
+#include "Containers/HashSet.h"
 #include "Execute/RFGPassContext.h"
 #include "RHI/RHIBindGroup.h"
 #include "RHI/RHIBuffer.h"
@@ -9,7 +10,9 @@
 #include "RHI/RHITexture.h"
 #include "Renderer/RenderAssetProvider.h"
 #include "Renderer/RenderGraphBuilderBridge.h"
+#include "Renderer/ShaderContracts.h"
 
+#include <cmath>
 #include <cstring>
 
 namespace LE
@@ -17,14 +20,7 @@ namespace LE
 namespace
 {
 
-struct alignas(16) FShadowConstants
-{
-    Math::Matrix4f CameraClipToLight;
-    Math::Vector4f BiasAndEnabled;
-};
-
-static_assert(sizeof(FShadowConstants) == FBasePassShadowBinding::ConstantBytes);
-static_assert(sizeof(Math::Matrix4f) == 64);
+constexpr float ShadowDepthBias = 0.0025f;
 
 Math::Matrix4f BuildLightProjection(const FRenderScene& Scene) noexcept
 {
@@ -48,8 +44,8 @@ Math::Matrix4f BuildLightProjection(const FRenderScene& Scene) noexcept
             {
                 const double LowSide = Axes[Row][Axis] * Caster.WorldBounds.Min[Axis];
                 const double HighSide = Axes[Row][Axis] * Caster.WorldBounds.Max[Axis];
-                Low += LowSide < HighSide ? LowSide : HighSide;
-                High += LowSide > HighSide ? LowSide : HighSide;
+                Low += Math::Min(LowSide, HighSide);
+                High += Math::Max(LowSide, HighSide);
             }
             if (bFirst || Low < Min)
             {
@@ -76,6 +72,23 @@ Math::Matrix4f BuildLightProjection(const FRenderScene& Scene) noexcept
     return Projection;
 }
 
+bool ValidateDirectionalLight(const FRenderLightProxy& Light) noexcept
+{
+    const float LengthSquared = Light.DirectionToLight.LengthSquared();
+    if (!Light.PrimitiveId.IsValid() || !Math::IsFinite(LengthSquared) || std::fabs(LengthSquared - 1.0f) > 1e-4f)
+    {
+        return false;
+    }
+    for (const float Component : Light.Radiance.Values)
+    {
+        if (!Math::IsFinite(Component) || Component < 0.0f || Component > 16.0f)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 FDirectionalShadowMaps::~FDirectionalShadowMaps() noexcept
@@ -83,28 +96,30 @@ FDirectionalShadowMaps::~FDirectionalShadowMaps() noexcept
     Shutdown();
 }
 
-bool FDirectionalShadowMaps::Initialize(FRHIDevice& Device, FRHIShader& VertexShader) noexcept
+bool FDirectionalShadowMaps::Initialize(FRHIDevice& Device, FRHIShader* ShadowDepthVertex) noexcept
 {
     if (Layout != nullptr)
     {
         return false;
     }
     FRHIBindGroupLayoutDesc LayoutDesc;
-    LayoutDesc.Name = "BasePassShadowLayout";
-    LayoutDesc.SetIndex = FBasePassShadowBinding::SetIndex;
-    LayoutDesc.Bindings.PushBack({0, 1, ERHIBindGroupItemType::UniformBuffer, EShaderStage::Pixel});
-    LayoutDesc.Bindings.PushBack({1, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel});
-    LayoutDesc.Bindings.PushBack({2, 1, ERHIBindGroupItemType::Sampler, EShaderStage::Pixel});
+    LayoutDesc.Name = "BasePassViewLayout";
+    LayoutDesc.SetIndex = ShaderBindings::BasePassViewSet;
+    LayoutDesc.Bindings.PushBack({ShaderBindings::ViewUniformsBinding, 1, ERHIBindGroupItemType::UniformBuffer, EShaderStage::Vertex | EShaderStage::Pixel});
+    LayoutDesc.Bindings.PushBack({ShaderBindings::ShadowDepthBinding, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel});
+    LayoutDesc.Bindings.PushBack({ShaderBindings::ShadowSamplerBinding, 1, ERHIBindGroupItemType::Sampler, EShaderStage::Pixel});
     Layout = Device.CreateBindGroupLayout(LayoutDesc);
 
     FRHISamplerDesc SamplerDesc;
-    SamplerDesc.Name = "ShadowDepthPoint";
-    SamplerDesc.MinFilter = ESamplerFilter::Nearest;
-    SamplerDesc.MagFilter = ESamplerFilter::Nearest;
+    SamplerDesc.Name = "ShadowDepthComparePCF";
+    SamplerDesc.MinFilter = ESamplerFilter::Linear;
+    SamplerDesc.MagFilter = ESamplerFilter::Linear;
     SamplerDesc.MipmapMode = ESamplerMipmapMode::Nearest;
     SamplerDesc.AddressU = ESamplerAddressMode::ClampToEdge;
     SamplerDesc.AddressV = ESamplerAddressMode::ClampToEdge;
     SamplerDesc.AddressW = ESamplerAddressMode::ClampToEdge;
+    SamplerDesc.bEnableCompare = true;
+    SamplerDesc.CompareFunc = ECompareFunction::LessEqual;
     Sampler = Device.CreateSampler(SamplerDesc);
     if (Layout == nullptr || Sampler == nullptr)
     {
@@ -112,24 +127,27 @@ bool FDirectionalShadowMaps::Initialize(FRHIDevice& Device, FRHIShader& VertexSh
         return false;
     }
 
-    FRHIPipelineDesc_Graphics PipelineDesc;
-    PipelineDesc.Name = "ShadowDepthPipeline";
-    PipelineDesc.VertexShader = &VertexShader;
-    PipelineDesc.VertexBindings.PushBack({0, sizeof(FBasePassVertex), false});
-    PipelineDesc.VertexAttributes.PushBack({0, 0, EPixelFormat::R32G32B32_FLOAT, offsetof(FBasePassVertex, Position)});
-    PipelineDesc.RenderTargetCount = 0;
-    PipelineDesc.DepthStencilFormat = EPixelFormat::D32_FLOAT;
-    PipelineDesc.DepthStencilState.bDepthTestEnable = true;
-    PipelineDesc.DepthStencilState.bDepthWriteEnable = true;
-    PipelineDesc.DepthStencilState.DepthFunc = ECompareFunction::Less;
-    PipelineDesc.RasterizerState.CullMode = ECullMode::None;
-    PipelineDesc.PushConstants.StageFlags = EShaderStage::Vertex;
-    PipelineDesc.PushConstants.Size = sizeof(Math::Matrix4f);
-    DepthPipeline = Device.CreateGraphicsPipeline(PipelineDesc);
-    if (DepthPipeline == nullptr)
+    if (ShadowDepthVertex != nullptr)
     {
-        Shutdown();
-        return false;
+        FRHIPipelineDesc_Graphics PipelineDesc;
+        PipelineDesc.Name = "ShadowDepthPipeline";
+        PipelineDesc.VertexShader = ShadowDepthVertex;
+        PipelineDesc.VertexBindings.PushBack({0, sizeof(FBasePassVertex), false});
+        PipelineDesc.VertexAttributes.PushBack({0, 0, EPixelFormat::R32G32B32_FLOAT, offsetof(FBasePassVertex, Position)});
+        PipelineDesc.RenderTargetCount = 0;
+        PipelineDesc.DepthStencilFormat = SceneDepthFormat;
+        PipelineDesc.DepthStencilState.bDepthTestEnable = true;
+        PipelineDesc.DepthStencilState.bDepthWriteEnable = true;
+        PipelineDesc.DepthStencilState.DepthFunc = ECompareFunction::Less;
+        PipelineDesc.RasterizerState.CullMode = ECullMode::None;
+        PipelineDesc.PushConstants.StageFlags = EShaderStage::Vertex;
+        PipelineDesc.PushConstants.Size = sizeof(Math::Matrix4f);
+        DepthPipeline = Device.CreateGraphicsPipeline(PipelineDesc);
+        if (DepthPipeline == nullptr)
+        {
+            Shutdown();
+            return false;
+        }
     }
 
     for (FSlot& Slot : Slots)
@@ -138,26 +156,26 @@ bool FDirectionalShadowMaps::Initialize(FRHIDevice& Device, FRHIShader& VertexSh
         TextureDesc.Name = "DirectionalShadowDepth";
         TextureDesc.Width = Resolution;
         TextureDesc.Height = Resolution;
-        TextureDesc.Format = EPixelFormat::D32_FLOAT;
+        TextureDesc.Format = SceneDepthFormat;
         TextureDesc.bIsDepthStencil = true;
         TextureDesc.bIsShaderResource = true;
-        Slot.Receiver.DepthTexture = Device.CreateTexture(TextureDesc);
+        Slot.View.ShadowDepthTexture = Device.CreateTexture(TextureDesc);
 
         FRHIBufferDesc BufferDesc;
-        BufferDesc.Name = "BasePassFrameShadow";
-        BufferDesc.Size = sizeof(FShadowConstants);
+        BufferDesc.Name = "BasePassViewUniforms";
+        BufferDesc.Size = sizeof(FViewUniforms);
         BufferDesc.Usage = static_cast<uint32>(EResourceUsage::Upload);
         BufferDesc.UsageFlag = static_cast<uint32>(EBufferUsageFlags::UniformBuffer);
-        Slot.Receiver.Constants = Device.CreateBuffer(BufferDesc);
-        if (Slot.Receiver.DepthTexture == nullptr || Slot.Receiver.Constants == nullptr)
+        Slot.View.UniformBuffer = Device.CreateBuffer(BufferDesc);
+        if (Slot.View.ShadowDepthTexture == nullptr || Slot.View.UniformBuffer == nullptr)
         {
             Shutdown();
             return false;
         }
 
         FRHITextureViewDesc ViewDesc;
-        ViewDesc.Format = EPixelFormat::D32_FLOAT;
-        ViewDesc.Texture = Slot.Receiver.DepthTexture;
+        ViewDesc.Format = SceneDepthFormat;
+        ViewDesc.Texture = Slot.View.ShadowDepthTexture;
         Slot.DepthView = Device.CreateTextureView(ViewDesc);
         if (Slot.DepthView == nullptr)
         {
@@ -166,20 +184,20 @@ bool FDirectionalShadowMaps::Initialize(FRHIDevice& Device, FRHIShader& VertexSh
         }
 
         FRHIBindGroupDesc GroupDesc;
-        GroupDesc.Name = "BasePassSlotShadow";
+        GroupDesc.Name = "BasePassSlotView";
         GroupDesc.Layout = Layout;
         auto& ConstantItem = GroupDesc.Items.EmplaceBack();
-        ConstantItem.Binding = 0;
-        ConstantItem.Buffer = Slot.Receiver.Constants;
-        ConstantItem.Range = sizeof(FShadowConstants);
+        ConstantItem.Binding = ShaderBindings::ViewUniformsBinding;
+        ConstantItem.Buffer = Slot.View.UniformBuffer;
+        ConstantItem.Range = sizeof(FViewUniforms);
         auto& DepthItem = GroupDesc.Items.EmplaceBack();
-        DepthItem.Binding = 1;
+        DepthItem.Binding = ShaderBindings::ShadowDepthBinding;
         DepthItem.TextureView = Slot.DepthView;
         auto& SamplerItem = GroupDesc.Items.EmplaceBack();
-        SamplerItem.Binding = 2;
+        SamplerItem.Binding = ShaderBindings::ShadowSamplerBinding;
         SamplerItem.Sampler = Sampler;
-        Slot.Receiver.BindGroup = Device.CreateBindGroup(GroupDesc);
-        if (Slot.Receiver.BindGroup == nullptr)
+        Slot.View.BindGroup = Device.CreateBindGroup(GroupDesc);
+        if (Slot.View.BindGroup == nullptr)
         {
             Shutdown();
             return false;
@@ -192,10 +210,10 @@ void FDirectionalShadowMaps::Shutdown() noexcept
 {
     for (FSlot& Slot : Slots)
     {
-        RHI::DestroyResource(Slot.Receiver.BindGroup);
-        RHI::DestroyResource(Slot.Receiver.Constants);
+        RHI::DestroyResource(Slot.View.BindGroup);
+        RHI::DestroyResource(Slot.View.UniformBuffer);
         RHI::DestroyResource(Slot.DepthView);
-        RHI::DestroyResource(Slot.Receiver.DepthTexture);
+        RHI::DestroyResource(Slot.View.ShadowDepthTexture);
         Slot = {};
     }
     RHI::DestroyResource(DepthPipeline);
@@ -208,33 +226,44 @@ void FDirectionalShadowMaps::Shutdown() noexcept
 
 bool FDirectionalShadowMaps::PrepareFrame(const uint32 SlotIndex, const FRenderScene& Scene, FDirectionalShadowFrame& Out) const noexcept
 {
-    if (DepthPipeline == nullptr || SlotIndex >= FRenderFrameScheduler::FrameSlotCount || Scene.Cameras.Size() != 1)
+    if (Layout == nullptr || SlotIndex >= FRenderFrameScheduler::FrameSlotCount || Scene.Cameras.Size() != 1 || Scene.Lights.Size() > 1)
     {
         return false;
     }
+
+    const FRenderCameraProxy& Camera = Scene.Cameras.Front();
+    FViewUniforms Uniforms{};
+    Uniforms.ViewProjection = Camera.ViewProjection;
+    Uniforms.CameraWorldPosition = Math::Vector4f(Camera.WorldPosition[0], Camera.WorldPosition[1], Camera.WorldPosition[2], 1.0f);
+
     const FSlot& Slot = Slots[SlotIndex];
-    FDirectionalShadowFrame Candidate{Slot.Receiver, Slot.DepthView, DepthPipeline};
-    FShadowConstants Constants{};
-    if (!Scene.Lights.IsEmpty() && !Scene.ShadowCasters.IsEmpty())
+    FDirectionalShadowFrame Candidate{Slot.View, Slot.DepthView, DepthPipeline};
+    if (!Scene.Lights.IsEmpty())
     {
-        Math::Matrix4f ClipToWorld;
-        if (Math::TryInvertMatrix(Scene.Cameras.Front().ViewProjection, ClipToWorld))
+        const FRenderLightProxy& Light = Scene.Lights.Front();
+        if (!ValidateDirectionalLight(Light))
+        {
+            return false;
+        }
+        Uniforms.LightDirectionAndEnabled = Math::Vector4f(Light.DirectionToLight[0], Light.DirectionToLight[1], Light.DirectionToLight[2], 1.0f);
+        Uniforms.LightRadiance = Math::Vector4f(Light.Radiance[0], Light.Radiance[1], Light.Radiance[2], 0.0f);
+        if (DepthPipeline != nullptr && !Scene.ShadowCasters.IsEmpty())
         {
             Candidate.WorldToLight = BuildLightProjection(Scene);
-            Constants.CameraClipToLight = Candidate.WorldToLight * ClipToWorld;
-            Constants.BiasAndEnabled = Math::Vector4f(0.0025f, 0.0f, 0.0f, 1.0f);
+            Uniforms.ShadowWorldToLight = Candidate.WorldToLight;
+            const float InvResolution = 1.0f / static_cast<float>(Resolution);
+            Uniforms.ShadowParams = Math::Vector4f(ShadowDepthBias, InvResolution, InvResolution, 1.0f);
             Candidate.bDrawCasters = true;
         }
     }
 
-    void* const Mapping = Slot.Receiver.Constants->Map(0, sizeof(Constants));
+    void* const Mapping = Slot.View.UniformBuffer->Map(0, sizeof(Uniforms));
     if (Mapping == nullptr)
     {
         return false;
     }
-    // Copy the shader ABI bytes into the borrowed RHI mapping.
-    std::memcpy(Mapping, &Constants, sizeof(Constants));
-    Slot.Receiver.Constants->Unmap();
+    std::memcpy(Mapping, &Uniforms, sizeof(Uniforms));
+    Slot.View.UniformBuffer->Unmap();
     Out = Candidate;
     return true;
 }
@@ -245,9 +274,9 @@ void FDirectionalShadowPass::Setup(FRenderPassSetupContext& Context)
     DepthWrite.Access = ERFGAccessType::Write;
     DepthWrite.State = ERHIResourceState::DepthStencilWrite;
     DepthWrite.PipelineStage = ERFGPipelineStage::Graphics;
-    const auto Shadow = Context.GraphBridge->ImportTexture("DirectionalShadowDepth", Frame.Receiver.DepthTexture, ERHIResourceState::Undefined);
+    const auto Shadow = Context.GraphBridge->ImportTexture("DirectionalShadowDepth", Frame.View.ShadowDepthTexture, ERHIResourceState::Undefined);
     Context.GraphBridge->Write(Context.PassHandle, Shadow, DepthWrite);
-    if (!Frame.bDrawCasters)
+    if (!Frame.bDrawCasters || Frame.DepthPipeline == nullptr)
     {
         return;
     }
@@ -279,7 +308,6 @@ void FDirectionalShadowPass::Record(FRenderPassRecordContext& Context)
     {
         return;
     }
-    Commands->SetGraphicsPipeline(Frame.DepthPipeline);
     constexpr uint32 Size = FDirectionalShadowMaps::Resolution;
     FRHIRenderPassDesc Pass;
     Pass.RenderArea.Width = Size;
@@ -299,8 +327,9 @@ void FDirectionalShadowPass::Record(FRenderPassRecordContext& Context)
     Scissor.Width = static_cast<int32>(Size);
     Scissor.Height = static_cast<int32>(Size);
     Commands->SetScissorRect(Scissor);
-    if (Frame.bDrawCasters)
+    if (Frame.bDrawCasters && Frame.DepthPipeline != nullptr)
     {
+        Commands->SetGraphicsPipeline(Frame.DepthPipeline);
         for (const FRenderShadowCaster& Caster : Context.RenderScene->ShadowCasters)
         {
             const FMeshAsset& Mesh = *Caster.Mesh;

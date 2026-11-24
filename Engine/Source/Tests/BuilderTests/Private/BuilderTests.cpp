@@ -25,6 +25,7 @@
 #include "Renderer/RenderFrameScheduler.h"
 #include "Renderer/RenderScene.h"
 #include "Renderer/SceneRenderer.h"
+#include "Renderer/ShaderContracts.h"
 #include "Templates/Function.h"
 #include "Types/EngineTypes.h"
 #include "Types/RuntimeHandle.h"
@@ -102,7 +103,7 @@ public:
     bool BeginChecked() override { return SceneDraw != nullptr; }
     bool EndChecked() override { return SceneDraw != nullptr; }
     bool TextureUploadBarrier(LE::FRHITexture*, LE::ERHIResourceState, LE::ERHIResourceState) override { return SceneDraw != nullptr; }
-    bool CopyBufferToTexture2D(LE::FRHIBuffer*, LE::FRHITexture*, LE::uint64) override { return SceneDraw != nullptr; }
+    bool CopyBufferToTexture2D(LE::FRHIBuffer*, LE::FRHITexture*, LE::uint64, LE::uint32) override { return SceneDraw != nullptr; }
     void ResourceBarriers(const LE::FRHIBarrierBatch&) override {}
     void BeginRenderPass(const LE::FRHIRenderPassDesc&) override {}
     void EndRenderPass() override {}
@@ -124,7 +125,7 @@ public:
     void SetIndexBuffer(LE::FRHIBuffer*, LE::uint64, LE::EPixelFormat) override {}
     void SetBindGroup(const LE::uint32 Index, LE::FRHIBindGroup* Group) override
     {
-        if (bBasePass && Index == 0)
+        if (bBasePass && Index == LE::ShaderBindings::BasePassMaterialSet)
         {
             SceneDraw->Material = Group;
         }
@@ -2172,8 +2173,8 @@ struct FScenePipelineFixture
         const LE::FSceneRenderShaders Shaders{
             {OtherShader, "MainVS"},
             {OriginalShader, "MainPS"},
-            {OtherShader, "CompositeVS"},
-            {OtherShader, "CompositePS"},
+            {OtherShader, "PostProcessVS"},
+            {OtherShader, "PostProcessPS"},
             {OtherShader, "ShadowVS"},
         };
         if (!Renderer.Initialize(Frame.Device, Shaders, {64, 64, Frame.Texture.Desc.Format}) || !Renderer.InitializeAssetProvider(Provider))

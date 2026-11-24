@@ -40,6 +40,7 @@ enum class ETextureUploadResult : uint8
 
 RENDERER_API const char* DescribeTextureUploadResult(ETextureUploadResult Result) noexcept;
 RENDERER_API FRHIBindGroupLayout* CreateBasePassMaterialLayout(FRHIDevice& Device) noexcept;
+RENDERER_API bool BuildSrgbMipmapChain(uint32 Width, uint32 Height, Span<const uint8> Level0Pixels, Array<uint8>& OutPackedMips, Array<uint64>& OutMipOffsets) noexcept;
 
 // Owns a scene's GPU texture cache and sampler. The device and layout
 // outlive the provider. Drain submitted frames then release registry objects

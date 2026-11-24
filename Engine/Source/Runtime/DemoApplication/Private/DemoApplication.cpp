@@ -967,7 +967,7 @@ public:
 
     bool Initialize() override
     {
-        LE_LOG(LogXBD, Info, "Entering BasePass composite main loop...");
+        LE_LOG(LogXBD, Info, "Entering scene render main loop...");
         return true;
     }
 

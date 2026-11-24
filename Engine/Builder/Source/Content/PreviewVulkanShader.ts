@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import * as Fs from "node:fs/promises";
 import * as Path from "node:path";
 import {
-    BasePassShadowPixelShader, CheckVulkanShaderBytecode, FindVulkanShaderCompiler,
+    BasePassPixelShader, CheckVulkanShaderBytecode, FindVulkanShaderCompiler,
     FindVulkanShaderTool, VulkanShaderCompilerArguments,
 } from "./VulkanShaders.ts";
 import { NormalizeShaderDeclarations, NormalizeShaderReflection, UnsupportedShaderInterface } from "./VulkanShaderPreviewAbi.ts";
@@ -28,8 +28,8 @@ const RetainedToolChars = 8 * 1024;
 const MaxDiagnostics = 16;
 const MaxDiagnosticBytes = 64 * 1024;
 const MaxRequestId = 18446744073709551615n;
-const SourceName = BasePassShadowPixelShader.Name + ".lsf";
-const { Stage, EntryPoint } = BasePassShadowPixelShader;
+const SourceName = BasePassPixelShader.Source;
+const { Stage, EntryPoint } = BasePassPixelShader;
 
 class PreviewFailure extends Error {
     readonly Result: PreviewResult;
@@ -74,8 +74,16 @@ function CompilerDiagnostics(Output: string, Root: string, Sources: ReadonlyMap<
     return Diagnostics;
 }
 
-function RemapCompilerOutput(Output: string, Sources: ReadonlyMap<string, string>): string {
-    let Text = Output.slice(0, RetainedToolChars);
+function RemapCompilerOutput(Output: string, Root: string, Sources: ReadonlyMap<string, string>): string {
+    const ByPath = process.platform === "win32" ? new Map([...Sources].map(([File, Source]) => [File.toLowerCase(), Source])) : Sources;
+    let Text = Output.slice(0, RetainedToolChars).replace(
+        /^(ERROR|WARNING)(:\s+)(.+?)(:\d+(?::\d+)?:)/gm,
+        (Whole, Severity, Separator, File, Tail) => {
+            const Candidate = Path.resolve(Root, File.replace(/[\\/]/g, Path.sep));
+            const Source = ByPath.get(process.platform === "win32" ? Candidate.toLowerCase() : Candidate);
+            return Source ? Severity + Separator + Source + Tail : Whole;
+        },
+    );
     for (const [Snapshot, Source] of Sources) {
         Text = Text.replaceAll(Snapshot, () => Source).replaceAll(Snapshot.replaceAll("\\", "/"), () => Source);
     }
@@ -123,7 +131,7 @@ async function CompilePreview(Checkout: string, Request: string, Scratch: string
         throw new PreviewFailure("tools", "tools_unavailable", "Vulkan SDK tools missing: " + Missing.join(", "));
     }
     const Baseline = await ReadAbi(Path.join(Request, "baseline.spv"), true, Scratch, Validate, Reflect, Disassemble);
-    const SourceRoot = Path.join(Checkout, "Engine", "Content", "Shaders");
+    const SourceRoot = Path.join(Checkout, "Engine", "Shaders");
     const Snapshot = Path.join(Scratch, "Sources");
     let Inputs: ReturnType<typeof CaptureShaderInputs>;
     let Sources: ReadonlyMap<string, string>;
@@ -154,7 +162,7 @@ async function CompilePreview(Checkout: string, Request: string, Scratch: string
         const Compiled = RunTool(Compiler, Args, Snapshot, "compile", "compile_failed");
         const Combined = Compiled.stdout + Compiled.stderr;
         Diagnostics = CompilerDiagnostics(Combined, Snapshot, Sources);
-        Output = RemapCompilerOutput(Combined, Sources);
+        Output = RemapCompilerOutput(Combined, Snapshot, Sources);
         if (Compiled.status !== 0) {
             throw new PreviewFailure("compile", "compile_failed", "glslangValidator compilation failed", Diagnostics, Output);
         }

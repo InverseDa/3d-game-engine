@@ -1,0 +1,14 @@
+#include "../Common/ColorSpace.lsi"
+#include "../Contracts/PostProcessBindings.lsi"
+
+struct PSInput
+{
+    [[vk::location(0)]] float2 UV : TEXCOORD0;
+};
+
+float4 MainPS(PSInput Input) : SV_Target0
+{
+    const float3 HdrColor = SceneColorTexture.Sample(SceneColorSampler, Input.UV).rgb;
+    const float3 MappedColor = ToneMapACESFit(HdrColor);
+    return float4(MappedColor, 1.0);
+}

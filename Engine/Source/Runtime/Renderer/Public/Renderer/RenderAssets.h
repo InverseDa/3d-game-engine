@@ -37,6 +37,7 @@ struct FMaterialAsset
     // BasePass is opaque: RGB may be HDR but must be finite and non-negative;
     // alpha is intentionally ignored and emitted as one.
     Math::Vector4f BaseColor{1.0f};
+    FRHIBuffer* MaterialUniformBuffer = nullptr;
     FRHITexture* BaseColorTexture = nullptr;
     FRHIBindGroup* MaterialBindGroup = nullptr;
     bool bRequiresUV = false;

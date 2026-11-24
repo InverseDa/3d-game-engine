@@ -1,7 +1,9 @@
 #pragma once
 
 #include "PlatformRenderProfile.h"
+#include "ShaderContracts.h"
 #include "BasePass.h"
+#include "PostProcessPass.h"
 #include "RenderAssets.h"
 #include "ShadingPath.h"
 #include "RenderScene.h"
@@ -10,7 +12,7 @@
 #include "RenderFrameScheduler.h"
 #include "RenderPass.h"
 #include "RenderPipeline.h"
-#include "BasePassCompositePipeline.h"
+#include "SceneRenderPipeline.h"
 #include "RenderGraphBuilderBridge.h"
 #include "Renderer.h"
 #include "SceneRenderer.h"

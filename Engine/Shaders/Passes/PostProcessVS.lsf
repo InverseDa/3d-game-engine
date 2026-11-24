@@ -1,0 +1,20 @@
+struct VSOutput
+{
+    float4 Position : SV_Position;
+    [[vk::location(0)]] float2 UV : TEXCOORD0;
+};
+
+VSOutput MainVS(uint VertexId : SV_VertexID)
+{
+    const float2 Positions[3] = {
+        float2(-1.0, -1.0),
+        float2( 3.0, -1.0),
+        float2(-1.0,  3.0)
+    };
+
+    VSOutput Output;
+    const float2 Position = Positions[VertexId];
+    Output.Position = float4(Position, 0.0, 1.0);
+    Output.UV = Position * 0.5 + 0.5;
+    return Output;
+}

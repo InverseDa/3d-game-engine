@@ -1,0 +1,33 @@
+#ifndef LE_SHADER_COMMON_MATH_LSI
+#define LE_SHADER_COMMON_MATH_LSI
+
+float4 TransformRowMajor4(float4 Row0, float4 Row1, float4 Row2, float4 Row3, float4 Vector)
+{
+    return float4(
+        dot(Row0, Vector),
+        dot(Row1, Vector),
+        dot(Row2, Vector),
+        dot(Row3, Vector));
+}
+
+float3 TransformRowMajor3(float3 Row0, float3 Row1, float3 Row2, float3 Vector)
+{
+    return float3(
+        dot(Row0, Vector),
+        dot(Row1, Vector),
+        dot(Row2, Vector));
+}
+
+bool TryNormalizeSafe(float3 Vector, out float3 OutNormalized)
+{
+    const float MaxComponent = max(max(abs(Vector.x), abs(Vector.y)), abs(Vector.z));
+    if (MaxComponent == 0.0)
+    {
+        OutNormalized = float3(0.0, 0.0, 0.0);
+        return false;
+    }
+    OutNormalized = normalize(Vector / MaxComponent);
+    return true;
+}
+
+#endif

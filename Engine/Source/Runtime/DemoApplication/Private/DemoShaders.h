@@ -20,8 +20,8 @@ public:
 private:
     Array<uint32> BasePassVertex;
     Array<uint32> BasePassPixel;
-    Array<uint32> CompositeVertex;
-    Array<uint32> CompositePixel;
+    Array<uint32> PostProcessVertex;
+    Array<uint32> PostProcessPixel;
     Array<uint32> ShadowDepthVertex;
 };
 

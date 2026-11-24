@@ -2,13 +2,11 @@
 
 #include "CoreMinimal.h"
 #include "RHI/RHIDescription.h"
-#include "Renderer/RenderPass.h"
 #include "Renderer/RenderFrameScheduler.h"
+#include "Renderer/RenderPass.h"
 #include "Renderer/RenderPipeline.h"
 #include "Renderer/RenderScene.h"
-
-#include <cstddef>
-#include <type_traits>
+#include "Renderer/ShaderContracts.h"
 
 namespace LE
 {
@@ -19,21 +17,14 @@ class FRHIBuffer;
 class FRHIBindGroup;
 class FRHIBindGroupLayout;
 class FRHIDevice;
+class FRHISampler;
+class FRHIShader;
 class FRHIPipeline_Graphics;
 
-struct FBasePassLightBinding
+struct FBasePassViewBinding
 {
-    FRHIBuffer* Buffer = nullptr;
-    FRHIBindGroup* BindGroup = nullptr;
-};
-
-struct FBasePassShadowBinding
-{
-    static constexpr uint32 SetIndex = 2;
-    static constexpr uint32 ConstantBytes = 80;
-
-    FRHITexture* DepthTexture = nullptr;
-    FRHIBuffer* Constants = nullptr;
+    FRHIBuffer* UniformBuffer = nullptr;
+    FRHITexture* ShadowDepthTexture = nullptr;
     FRHIBindGroup* BindGroup = nullptr;
 };
 
@@ -44,52 +35,56 @@ struct FBasePassResources
     FRHITexture* SceneDepthTexture = nullptr;
     FRHITextureView* SceneDepthView = nullptr;
     FRHIPipeline_Graphics* Pipeline = nullptr;
-    FBasePassLightBinding Light;
-    FBasePassShadowBinding Shadow;
+    FBasePassViewBinding View;
 };
 
-// Shader-visible bytes. The vertex shader reads the four row-major vectors
-// explicitly and dots each row with the local position.
-struct alignas(16) FBasePassObjectConstants
+struct FDirectionalShadowFrame
 {
-    Math::Matrix4f LocalToClip = Math::Matrix4f::Identity();
-    Math::Vector4f BaseColor{1.0f};
-    Math::Vector4f NormalToWorldRows[3]{};
+    FBasePassViewBinding View;
+    FRHITextureView* DepthView = nullptr;
+    FRHIPipeline_Graphics* DepthPipeline = nullptr;
+    Math::Matrix4f WorldToLight = Math::Matrix4f::Identity();
+    bool bDrawCasters = false;
 };
 
-static_assert(sizeof(FBasePassObjectConstants) == 128, "BasePass push constants must remain exactly 128 bytes");
-static_assert(offsetof(FBasePassObjectConstants, BaseColor) == 64, "BasePass color must follow the 64-byte matrix without padding");
-static_assert(offsetof(FBasePassObjectConstants, NormalToWorldRows) == 80);
-static_assert(std::is_trivially_copyable<FBasePassObjectConstants>::value, "BasePass push constants must be copied directly into command recording");
-
-struct alignas(16) FBasePassLightConstants
-{
-    Math::Vector4f DirectionAndEnabled;
-    Math::Vector4f Radiance;
-};
-
-static_assert(sizeof(FBasePassLightConstants) == 32);
-static_assert(offsetof(FBasePassLightConstants, Radiance) == 16);
-static_assert(std::is_trivially_copyable<FBasePassLightConstants>::value);
-
-// Release these resources after the scheduler has drained all submitted slots.
-class RENDERER_API FBasePassFrameLighting final : public FNonCopyable
+// Owns Set 0 per-view/frame uniforms (ViewProjection, CameraWorldPosition,
+// directional light and shadow receiver constants) plus per-slot shadow depth
+// maps and comparison sampler. Release after draining all submitted frame slots.
+class RENDERER_API FDirectionalShadowMaps final : public FNonCopyable
 {
 public:
-    static constexpr uint32 SetIndex = 1;
-    static constexpr uint32 BindingIndex = 0;
+    static constexpr uint32 Resolution = 1024;
 
-    ~FBasePassFrameLighting() noexcept;
-    bool Initialize(FRHIDevice& Device) noexcept;
+    ~FDirectionalShadowMaps() noexcept;
+    bool Initialize(FRHIDevice& Device, FRHIShader* ShadowDepthVertex = nullptr) noexcept;
     void Shutdown() noexcept;
     FRHIBindGroupLayout* GetLayout() const noexcept { return Layout; }
-
-    // The scheduler must have waited for this slot before it is written.
-    bool WriteSlot(uint32 SlotIndex, Span<const FRenderLightProxy> Lights, FBasePassLightBinding& OutBinding) noexcept;
+    bool PrepareFrame(uint32 SlotIndex, const FRenderScene& Scene, FDirectionalShadowFrame& Out) const noexcept;
 
 private:
+    struct FSlot
+    {
+        FBasePassViewBinding View;
+        FRHITextureView* DepthView = nullptr;
+    };
+
     FRHIBindGroupLayout* Layout = nullptr;
-    FBasePassLightBinding Slots[FRenderFrameScheduler::FrameSlotCount];
+    FRHISampler* Sampler = nullptr;
+    FRHIPipeline_Graphics* DepthPipeline = nullptr;
+    FSlot Slots[FRenderFrameScheduler::FrameSlotCount];
+};
+
+class RENDERER_API FDirectionalShadowPass final : public IRenderPass
+{
+public:
+    explicit FDirectionalShadowPass(const FDirectionalShadowFrame& InFrame) noexcept : Frame(InFrame) {}
+    const char* GetPassName() const override { return "ShadowDepth"; }
+    ERFGQueueType GetQueueType() const override { return ERFGQueueType::Graphics; }
+    void Setup(FRenderPassSetupContext& Context) override;
+    void Record(FRenderPassRecordContext& Context) override;
+
+private:
+    FDirectionalShadowFrame Frame;
 };
 
 class RENDERER_API FBasePass final : public IRenderPass

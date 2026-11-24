@@ -59,8 +59,43 @@ int RunCopyDescriptorTests()
     Bad.Format = EPixelFormat::B8G8R8A8_SRGB;
     Failures += Expect(!IsBufferToTexture2DCopyValid(Buffer, Bad), "reject other channel layouts");
     Bad = Texture;
-    Bad.MipLevels = 2;
-    Failures += Expect(!IsBufferToTexture2DCopyValid(Buffer, Bad), "reject additional mips");
+    Bad.MipLevels = 0;
+    Failures += Expect(!IsBufferToTexture2DCopyValid(Buffer, Bad), "reject zero mip levels");
+    Bad = Texture;
+    Bad.MipLevels = 3;
+    Failures += Expect(!IsBufferToTexture2DCopyValid(Buffer, Bad), "reject mip levels exceeding extent");
+
+    FRHITextureDesc MultiMip = Texture;
+    MultiMip.Width = 5;
+    MultiMip.Height = 3;
+    MultiMip.MipLevels = CalculateTextureMipLevelCount(5, 3);
+    Failures += Expect(MultiMip.MipLevels == 3, "non-power-of-two 5x3 texture has 3 mip levels");
+    Failures += Expect(CalculateMipDimension(5, 0) == 5 && CalculateMipDimension(5, 1) == 2 && CalculateMipDimension(5, 2) == 1, "mip width halves with floor and clamps at 1");
+    Failures += Expect(CalculateMipDimension(3, 0) == 3 && CalculateMipDimension(3, 1) == 1 && CalculateMipDimension(3, 2) == 1, "mip height halves with floor and clamps at 1");
+    FRHIBufferDesc MultiBuffer = Buffer;
+    // 5x3 (60B) + 2x1 (8B) + 1x1 (4B) = 72B
+    MultiBuffer.Size = 72;
+    Failures += Expect(IsBufferToTexture2DCopyValid(MultiBuffer, MultiMip, 0, 0), "accept mip 0 copy in multi-mip chain");
+    Failures += Expect(IsBufferToTexture2DCopyValid(MultiBuffer, MultiMip, 60, 1), "accept mip 1 copy at exact offset");
+    Failures += Expect(IsBufferToTexture2DCopyValid(MultiBuffer, MultiMip, 68, 2), "accept mip 2 copy at exact offset");
+    Failures += Expect(!IsBufferToTexture2DCopyValid(MultiBuffer, MultiMip, 72, 2), "reject mip 2 when remaining bytes are too small");
+    Failures += Expect(!IsBufferToTexture2DCopyValid(MultiBuffer, MultiMip, 0, 3), "reject out-of-range mip level");
+
+    FRHISamplerDesc Sampler;
+    Sampler.bEnableAnisotropic = true;
+    Sampler.MaxAnisotropy = 16.0f;
+    const FRHISamplerDesc Clamped = ResolveSamplerAnisotropy(Sampler, 8.0f);
+    Failures += Expect(Clamped.bEnableAnisotropic && Clamped.MaxAnisotropy == 8.0f, "clamp requested anisotropy to device limit");
+    const FRHISamplerDesc Unsupported = ResolveSamplerAnisotropy(Sampler, 1.0f);
+    Failures += Expect(!Unsupported.bEnableAnisotropic && Unsupported.MaxAnisotropy == 1.0f, "disable anisotropy when device limit is 1.0");
+    Sampler.MaxAnisotropy = 0.0f;
+    const FRHISamplerDesc MinClamped = ResolveSamplerAnisotropy(Sampler, 8.0f);
+    Failures += Expect(MinClamped.bEnableAnisotropic && MinClamped.MaxAnisotropy == 1.0f, "clamp below-1 anisotropy to 1.0");
+    Sampler.bEnableAnisotropic = false;
+    Sampler.MaxAnisotropy = 8.0f;
+    const FRHISamplerDesc Disabled = ResolveSamplerAnisotropy(Sampler, 16.0f);
+    Failures += Expect(!Disabled.bEnableAnisotropic && Disabled.MaxAnisotropy == 1.0f, "normalize anisotropy when disabled");
+
     Bad = Texture;
     Bad.ArrayLayers = 2;
     Failures += Expect(!IsBufferToTexture2DCopyValid(Buffer, Bad), "reject array layers");
@@ -194,7 +229,67 @@ int RunVulkanCopyTests()
     Fix.bPending = true;
     const auto Completion = Fix.Fence->WaitChecked();
     Fix.bPending = Completion != ERHIFenceWaitResult::Success && Completion != ERHIFenceWaitResult::DeviceLost;
-    return Failures + Expect(Completion == ERHIFenceWaitResult::Success, "copy completed on Vulkan queue");
+    Failures += Expect(Completion == ERHIFenceWaitResult::Success, "copy completed on Vulkan queue");
+
+    // Multi-mip upload contract and sampler anisotropy clamping on Vulkan.
+    FRHISamplerDesc SamplerDesc;
+    SamplerDesc.bEnableAnisotropic = true;
+    SamplerDesc.MaxAnisotropy = 64.0f;
+    FRHISampler* const Sampler = Fix.Device->CreateSampler(SamplerDesc);
+    if (Sampler != nullptr)
+    {
+        const float DeviceLimit = Fix.Device->GetMaxSamplerAnisotropy();
+        Failures += Expect(Sampler->GetDesc().MaxAnisotropy <= DeviceLimit && Sampler->GetDesc().MaxAnisotropy >= 1.0f, "Vulkan sampler clamps anisotropy to device capability");
+        RHI::DestroyResource(Sampler);
+    }
+    else
+    {
+        Failures += Expect(false, "create anisotropic Vulkan sampler");
+    }
+
+    FRHITextureDesc MipTexDesc = MakeTextureDesc();
+    MipTexDesc.Width = 4;
+    MipTexDesc.Height = 4;
+    MipTexDesc.MipLevels = 3;
+    FRHIBufferDesc MipBufDesc = MakeBufferDesc();
+    MipBufDesc.Size = 64 + 16 + 4;
+    FRHITexture* const MipTex = Fix.Device->CreateTexture(MipTexDesc);
+    FRHIBuffer* const MipBuf = Fix.Device->CreateBuffer(MipBufDesc);
+    if (MipTex != nullptr && MipBuf != nullptr && Fix.Allocator->Reset() && Fix.Commands->BeginChecked())
+    {
+        Fix.Fence->Reset();
+        if (Fix.Commands->TextureUploadBarrier(MipTex, ERHIResourceState::Undefined, ERHIResourceState::CopyDestination))
+        {
+            Failures += Expect(!Fix.Commands->CopyBufferToTexture2D(MipBuf, MipTex, 64, 1), "reject out-of-order mip 1 before mip 0");
+            Failures += Expect(Fix.Commands->CopyBufferToTexture2D(MipBuf, MipTex, 0, 0), "copy mip 0");
+            Failures += Expect(!Fix.Commands->TextureUploadBarrier(MipTex, ERHIResourceState::CopyDestination, ERHIResourceState::ShaderResource), "reject finishing barrier before all mips are copied");
+            Failures += Expect(Fix.Commands->CopyBufferToTexture2D(MipBuf, MipTex, 64, 1), "copy mip 1");
+            Failures += Expect(Fix.Commands->CopyBufferToTexture2D(MipBuf, MipTex, 80, 2), "copy mip 2");
+            Failures += Expect(!Fix.Commands->CopyBufferToTexture2D(MipBuf, MipTex, 80, 3), "reject out-of-bounds mip 3");
+            if (Fix.Commands->TextureUploadBarrier(MipTex, ERHIResourceState::CopyDestination, ERHIResourceState::ShaderResource) && Fix.Commands->EndChecked() && Queue->Submit(Submit) == ERHIQueueSubmitResult::Success)
+            {
+                Fix.bPending = true;
+                const auto MipCompletion = Fix.Fence->WaitChecked();
+                Fix.bPending = MipCompletion != ERHIFenceWaitResult::Success && MipCompletion != ERHIFenceWaitResult::DeviceLost;
+                Failures += Expect(MipCompletion == ERHIFenceWaitResult::Success, "multi-mip copy completed on Vulkan queue");
+            }
+            else
+            {
+                Failures += Expect(false, "finish and submit multi-mip copy");
+            }
+        }
+        else
+        {
+            Failures += Expect(false, "record initial multi-mip upload barrier");
+        }
+    }
+    else
+    {
+        Failures += Expect(false, "allocate multi-mip Vulkan upload resources");
+    }
+    RHI::DestroyResource(MipTex);
+    RHI::DestroyResource(MipBuf);
+    return Failures;
 }
 } // namespace
 

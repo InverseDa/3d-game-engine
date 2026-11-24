@@ -14,21 +14,53 @@ class FRHIPipeline_Graphics;
 class FRHIBindGroup;
 class FRHITextureView;
 
-// This upload operation writes a whole tightly packed color image at mip 0,
-// layer 0. It is deliberately limited to one-layer, one-mip RGBA8 textures.
-inline bool IsTextureUploadDestination(const FRHITextureDesc& Desc) noexcept
+inline constexpr uint32 CalculateTextureMipLevelCount(uint32 Width, uint32 Height) noexcept
 {
-    return Desc.bIsTransferDestination && Desc.bIsShaderResource && !Desc.bIsDepthStencil && Desc.Width != 0 && Desc.Height != 0 && Desc.Depth == 1 && Desc.MipLevels == 1 && Desc.ArrayLayers == 1 && (Desc.Format == EPixelFormat::R8G8B8A8_UNORM || Desc.Format == EPixelFormat::R8G8B8A8_SRGB);
+    if (Width == 0 || Height == 0)
+    {
+        return 0;
+    }
+    uint32 MaxExtent = Math::Max(Width, Height);
+    uint32 Levels = 1;
+    while (MaxExtent > 1u)
+    {
+        MaxExtent >>= 1u;
+        ++Levels;
+    }
+    return Levels;
 }
 
-inline bool IsBufferToTexture2DCopyValid(const FRHIBufferDesc& Source, const FRHITextureDesc& Destination, uint64 SourceOffset = 0) noexcept
+inline constexpr uint32 CalculateMipDimension(uint32 BaseDimension, uint32 MipLevel) noexcept
+{
+    if (BaseDimension == 0)
+    {
+        return 0;
+    }
+    if (MipLevel >= 32u)
+    {
+        return 1u;
+    }
+    return Math::Max(1u, BaseDimension >> MipLevel);
+}
+
+// This upload operation writes tightly packed RGBA8 2D color images across one
+// layer and 1..full mip chain.
+inline bool IsTextureUploadDestination(const FRHITextureDesc& Desc) noexcept
+{
+    const uint32 MaxMips = CalculateTextureMipLevelCount(Desc.Width, Desc.Height);
+    return Desc.bIsTransferDestination && Desc.bIsShaderResource && !Desc.bIsDepthStencil && Desc.Width != 0 && Desc.Height != 0 && Desc.Depth == 1 && Desc.MipLevels >= 1 && Desc.MipLevels <= MaxMips && Desc.ArrayLayers == 1 && (Desc.Format == EPixelFormat::R8G8B8A8_UNORM || Desc.Format == EPixelFormat::R8G8B8A8_SRGB);
+}
+
+inline bool IsBufferToTexture2DCopyValid(const FRHIBufferDesc& Source, const FRHITextureDesc& Destination, uint64 SourceOffset = 0, uint32 MipLevel = 0) noexcept
 {
     constexpr uint64 TexelBytes = 4;
-    if (!IsTextureUploadDestination(Destination) || (Source.UsageFlag & static_cast<uint32>(EBufferUsageFlags::TransferSrc)) == 0 || SourceOffset > Source.Size || SourceOffset % TexelBytes != 0)
+    if (!IsTextureUploadDestination(Destination) || MipLevel >= Destination.MipLevels || (Source.UsageFlag & static_cast<uint32>(EBufferUsageFlags::TransferSrc)) == 0 || SourceOffset > Source.Size || SourceOffset % TexelBytes != 0)
     {
         return false;
     }
-    const uint64 TexelCount = static_cast<uint64>(Destination.Width) * Destination.Height;
+    const uint64 MipWidth = CalculateMipDimension(Destination.Width, MipLevel);
+    const uint64 MipHeight = CalculateMipDimension(Destination.Height, MipLevel);
+    const uint64 TexelCount = MipWidth * MipHeight;
     return TexelCount <= (Source.Size - SourceOffset) / TexelBytes;
 }
 
@@ -62,12 +94,13 @@ public:
     virtual void ResourceBarriers(const FRHIBarrierBatch& Barriers) = 0;
 
     // Checked upload recording is optional for backends. A supported command
-    // list records one complete Undefined -> CopyDestination -> ShaderResource
-    // (Pixel) sequence outside rendering before EndChecked().
+    // list records Undefined -> CopyDestination, sequential mip 0..MipLevels-1
+    // copies, and CopyDestination -> ShaderResource (Pixel) outside rendering
+    // before EndChecked().
     virtual bool BeginChecked() { return false; }
     virtual bool EndChecked() { return false; }
     virtual bool TextureUploadBarrier(FRHITexture*, ERHIResourceState, ERHIResourceState) { return false; }
-    virtual bool CopyBufferToTexture2D(FRHIBuffer*, FRHITexture*, uint64 = 0) { return false; }
+    virtual bool CopyBufferToTexture2D(FRHIBuffer*, FRHITexture*, uint64 = 0, uint32 = 0) { return false; }
 
 public:
     virtual void BeginRenderPass(const FRHIRenderPassDesc& Desc) = 0;

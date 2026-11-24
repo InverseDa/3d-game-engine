@@ -605,7 +605,10 @@ void FVulkanRHIDevice::InternalCreateLogicalDevice()
 
     this->VkContext.bBindlessSupported = bCanEnableBindless;
     this->VkContext.bDynamicRenderingEnabled = true;
-    LE_LOG(LogRHI, Info, "Logical device created. DynamicRendering={} (path={}), BindlessSupported={} (coreIndexing={}, extIndexing={}, portabilitySubset={})", this->VkContext.bDynamicRenderingEnabled, this->VkContext.bDynamicRenderingUsesKHR ? "KHR" : "Core", this->VkContext.bBindlessSupported, bSupportsDescriptorIndexingCore, bSupportsDescriptorIndexingExt, bSupportsPortabilitySubset);
+    this->VkContext.MaxSamplerAnisotropy = SupportedFeatures.features.samplerAnisotropy == VK_TRUE
+        ? Math::Max(1.0f, PhysicalDeviceProperties.limits.maxSamplerAnisotropy)
+        : 1.0f;
+    LE_LOG(LogRHI, Info, "Logical device created. DynamicRendering={} (path={}), BindlessSupported={} (coreIndexing={}, extIndexing={}, portabilitySubset={}), MaxAnisotropy={}", this->VkContext.bDynamicRenderingEnabled, this->VkContext.bDynamicRenderingUsesKHR ? "KHR" : "Core", this->VkContext.bBindlessSupported, bSupportsDescriptorIndexingCore, bSupportsDescriptorIndexingExt, bSupportsPortabilitySubset, this->VkContext.MaxSamplerAnisotropy);
 }
 
 FRHISwapchain* FVulkanRHIDevice::InternalCreateSwapchain(const FRHISwapchainDesc& InDesc)

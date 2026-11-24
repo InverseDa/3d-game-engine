@@ -399,4 +399,18 @@ struct FRHISamplerDesc
     float BorderColor[4] = {0.f, 0.f, 0.f, 1.f};
 };
 
+inline FRHISamplerDesc ResolveSamplerAnisotropy(FRHISamplerDesc Desc, float DeviceMaxAnisotropy) noexcept
+{
+    const float SafeDeviceLimit = Math::IsFinite(DeviceMaxAnisotropy) ? Math::Max(1.0f, DeviceMaxAnisotropy) : 1.0f;
+    if (!Desc.bEnableAnisotropic || SafeDeviceLimit <= 1.0f)
+    {
+        Desc.bEnableAnisotropic = false;
+        Desc.MaxAnisotropy = 1.0f;
+        return Desc;
+    }
+    const float Requested = Math::IsFinite(Desc.MaxAnisotropy) ? Desc.MaxAnisotropy : 1.0f;
+    Desc.MaxAnisotropy = Math::Clamp(Requested, 1.0f, SafeDeviceLimit);
+    return Desc;
+}
+
 } // namespace LE

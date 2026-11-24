@@ -41,7 +41,7 @@ async function HashFiles(FilePaths: string[]): Promise<Map<string, string>> {
 async function CheckStagedShaders(BinaryRoot: string): Promise<string[]> {
     const ShaderRoot = Path.join(BinaryRoot, "Shaders", "Vulkan");
     const ShaderFiles = [
-        "BasePassShadowVS", "BasePassShadowPS", "CompositeVS", "CompositePS", "ShadowDepthVS",
+        "BasePassVS", "BasePassPS", "PostProcessVS", "PostProcessPS", "ShadowDepthVS",
     ].map((Name) => Path.join(ShaderRoot, `${Name}.spv`));
     for (const File of ShaderFiles) {
         const Bytes = await Fs.readFile(File);

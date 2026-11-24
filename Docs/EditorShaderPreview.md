@@ -1,6 +1,6 @@
 # Win64 Editor Shader 预览
 
-在 Win64 Vulkan Editor 中按 **F7**，可编译并预览 `BasePassShadowPS.lsf` 的 `MainPS`。入口会包含 `BasePassPS.lsf` 及递归 include。源码编辑保存在工作区，已切换的 Shader 在当前 Editor 会话内生效。重新启动时使用打包的离线版本。
+在 Win64 Vulkan Editor 中按 **F7**，可编译并预览 `Engine/Shaders/Passes/BasePassPS.lsf` 的 `MainPS`。入口会包含 `Engine/Shaders/` 内的递归 include（如 `Common/`、`Contracts/`、`Shading/`）。源码编辑保存在工作区，已切换的 Shader 在当前 Editor 会话内生效。重新启动时使用打包的离线版本。
 
 ## 启动 Lantern
 
@@ -16,10 +16,10 @@ Engine/Builder/LimitlessBuilder.bat build --target Limitless --platform Win64 --
 $env:LIMITLESS_EDITOR_SHADER_ROOT = (Get-Location).Path
 ```
 
-编辑 `Engine/Content/Shaders/BasePassPS.lsf` 的最后一个 `return`，例如给原计算加一层红色。
+编辑 `Engine/Shaders/Passes/BasePassPS.lsf`（或它引用的 `Engine/Shaders/Shading/Lighting.lsi`），例如给线性辐射率加一层红色偏置：
 
 ```hlsl
-return float4(saturate(material * factor + float3(0.40, 0.0, 0.0)), 1.0);
+return float4(LinearRadiance + float3(0.40, 0.0, 0.0), 1.0);
 ```
 
 保存后回到 Lantern 窗口按 F7。修改资源绑定和布局需要通过正常构建流程同步 Shader 与运行时代码。F5 场景重载和 F6 资产刷新可以在同一个会话里继续使用。

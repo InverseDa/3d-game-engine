@@ -1,0 +1,24 @@
+#ifndef LE_SHADER_CONTRACTS_VIEW_BINDINGS_LSI
+#define LE_SHADER_CONTRACTS_VIEW_BINDINGS_LSI
+
+struct FViewUniforms
+{
+    float4 ViewProjectionRow0;
+    float4 ViewProjectionRow1;
+    float4 ViewProjectionRow2;
+    float4 ViewProjectionRow3;
+    float4 CameraWorldPosition;
+    float4 LightDirectionAndEnabled;
+    float4 LightRadiance;
+    float4 ShadowWorldToLightRow0;
+    float4 ShadowWorldToLightRow1;
+    float4 ShadowWorldToLightRow2;
+    float4 ShadowWorldToLightRow3;
+    float4 ShadowParams; // x: DepthBias, yz: InvShadowResolution, w: ShadowEnabled
+};
+
+ConstantBuffer<FViewUniforms> ViewUniforms : register(b0, space0);
+Texture2D<float> ShadowDepthTexture : register(t1, space0);
+SamplerComparisonState ShadowCompareSampler : register(s2, space0);
+
+#endif

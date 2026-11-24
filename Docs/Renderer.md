@@ -169,65 +169,38 @@ Pipeline.AddPass(&PassB);
 
 ---
 
-## 5. BasePassCompositePipeline 与 SimpleRenderPipeline
+## 5. SceneRenderPipeline 与 SimpleRenderPipeline
 
-### 5.1 正式 BasePass vertical slice
+### 5.1 默认场景管线（ShadowDepth → BasePass → PostProcessPass）
 
-`FSceneRenderer` 是默认场景管线入口，持有着色器模块、管线、布局、SceneColor 和
-SceneDepth 附件、Composite 绑定及帧槽光照资源。应用提供设备、交换链、着色器字节码
-和场景快照，把当前帧作用域交给 `RecordFrame`。调整尺寸时先构建候选附件与
-Composite 资源，等待已提交帧，再替换原资源。
+`FSceneRenderer` 是默认场景管线入口，持有着色器模块、管线、布局、`R16G16B16A16_FLOAT` HDR SceneColor 和 `D32_FLOAT` SceneDepth 附件、PostProcess 绑定及双帧槽 Set 0 View/Light/Shadow 资源。引擎 Shader 源码独立位于 `Engine/Shaders/`，按 `Common/`、`Contracts/`、`Shading/`、`Passes/` 分层，并与 `Renderer/ShaderContracts.h` 保持静态布局对齐。调整尺寸时先构建候选附件与 PostProcess 资源，等待已提交帧，再替换原资源。
 
-`FBasePassCompositePipeline` 先录制可选的 ShadowDepth，再录制 BasePass 和 Composite。
-BasePass 写 SceneColor 和 SceneDepth，Composite 将 SceneColor 输出到 BackBuffer。
+`FSceneRenderPipeline` 编排三个彼此独立的渲染 Pass：`FDirectionalShadowPass`（`ShadowDepth`）、`FBasePass`（`BasePass`）与 `FPostProcessPass`（`PostProcessPass`）。`FBasePass` 将线性 HDR 辐射率写入 `SceneColor` 与 `SceneDepth`，独立的 `FPostProcessPass` 通过 `FPostProcessPassResources` 采样 HDR `SceneColor` 并应用 Stephen Hill ACESFit 色调映射，输出 `[0, 1]` 线性色至 sRGB BackBuffer（由硬件执行单次 Linear → sRGB 编码）。
 
 #### `FBasePass`
 
-`FRenderAssetProvider` 将已解码的 CPU 网格与材质转换为 BasePass payload。
-网格上传位置、白色顶点色、UV、法线和索引。旧网格使用默认 UV 或法线值。
-引用颜色纹理的材质要求网格提供源 UV。Renderer 创建共享的材质布局（set 0）。
+`FRenderAssetProvider` 将已解码的 CPU 网格与材质转换为 BasePass payload。网格上传位置、白色顶点色、UV、法线和索引。Renderer 创建按更新频率分层的绑定契约：
+- **Set 0（Per-View/Frame，双帧槽）**：`b0` `FViewUniforms`（192 字节，含 `ViewProjection`、`CameraWorldPosition`、方向光与阴影矩阵/参数）、`t1` `ShadowDepth`、`s2` 硬件比较采样器 `ShadowCompareSampler`。
+- **Set 1（Per-Material）**：`b0` `FMaterialUniforms`（16 字节 `BaseColorFactor`）、`t1` `BaseColorTexture`（无纹理材质共享内置 1×1 白图）、`s2` Trilinear Linear + 受设备能力上限钳制的各向异性采样器（上限 8x）。
+- **Push Constant（Per-Draw）**：`FObjectConstants`（112 字节，`LocalToWorld` 与逆转置法线行及法线标志）。
 
-首次请求一个纹理 ID 时，provider 创建 host-visible staging 和单 mip RGBA8 sRGB
-图像，在 Graphics queue 录制 `Undefined → CopyDestination → Copy → ShaderResource`
-并等待专用 fence。确认完成后才创建 view、加入会话缓存并构造材质绑定。若完成状态
-不可确认，提交所用的 staging、命令列表、allocator、fence 与图像保持存活。后续
-上传会先查询是否完成，结束会话时通过受检 fence/终止队列等待回收。
+首次请求一个纹理 ID 时，provider 在 CPU 线性空间通过 2×2 盒滤波生成完整 Mipmap 链（`floor(log2(max(W, H))) + 1`），写入单个 staging 缓冲并逐 mip 拷贝至 `R8G8B8A8_SRGB` 图像，等待专用 fence 确认完成后创建覆盖全 mip 层级的视图并加入会话缓存。
 
-同一会话的材质按纹理 UUID 共享 image/view，各有独立的 bind group。无纹理引用的材质
-绑定共享白纹理，共用 nearest / clamp-to-edge sampler 和 LOD 0。先释放材质绑定再释放
-需要的纹理引用，最后一个引用释放时回收纹理。应用在提交帧完成后销毁会话，再销毁
-pipeline、layout 和设备。固定附件格式支持在 resize 时复用材质与 pipeline。
-
-- Preflight 在产生计划前验证唯一 primary camera、B8G8R8A8_SRGB SceneColor、D32_FLOAT
-  depth、extent、opaque blend/depth contract、slot0 vertex binding、VB/IB usage/size、R16/R32
-  index format、有效的持久 Material ID、与 pipeline 匹配的材质 bind group 及 sRGB sampled image。
-- Setup 导入 SceneColor/depth、VB/IB 和采样纹理。对共享纹理声明一次 Pixel ShaderResource 读取，
-  导入初始状态也是 ShaderResource。附件和 VB/IB 保持各自的状态。
-- Record 先选择 BasePass 管线，清除 color/depth 并设置 viewport/scissor，再按快照顺序
-  绑定材质、帧级灯光和顶点/索引缓冲。每次绘制上传 128 字节的 LocalToClip、BaseColor
-  和逆转置法线行。
-- 光照使用 mesh v3 的显式顶点法线。Base Color 在 sRGB 纹理解码后进入线性 Lambert 漫反射，
-  无启用光源或无作者法线的 draw 沿用原颜色公式。场景灯光和像素基准见 [DirectionalLight.md](DirectionalLight.md)。
-- frame slot 各自持有一个 32 字节 UniformBuffer 和绑定组。槽 fence 完成后写入该帧灯光或停用值，
-  BasePass 声明读取 set 1 binding 0，材质继续用 set 0。调整窗口尺寸不重建灯光缓冲。
-  顶点着色器逐行点乘计算 clip position。像素着色器线性乘以顶点色、材质色和 sRGB 解码
-  后的采样颜色，输出 alpha 为 1。
-- 零可见 mesh 仍是有效计划，BasePass 仍清除 SceneColor/depth。
+- Preflight 在产生计划前验证唯一 primary camera、`R16G16B16A16_FLOAT` HDR SceneColor、`D32_FLOAT` depth、extent、opaque blend/depth contract、slot0 vertex binding、VB/IB usage/size、R16/R32 index format、Set 0 View/Shadow 绑定、有效持久 Material ID 及匹配的 Set 1 材质 UBO/纹理绑定。
+- 光照使用 mesh v3 的显式顶点法线，线性 Lambert 漫反射直接写入 HDR `SceneColor`，不在线性着色阶段做 LDR 截断。
+- 零可见 mesh 仍是有效计划，BasePass 仍清除 HDR `SceneColor`/depth。
 
 #### `FDirectionalShadowPass`
 
-- 将投影体的世界包围盒投影到光源空间，建立单方向光的正交覆盖范围。使用独立于主相机
-  可见网格的投影体列表，支持屏幕外物体向屏幕内投影。
-- 每个帧槽保存一张 1024×1024 深度纹理和该帧的接收端常量。RFG 根据 ShadowDepth
-  写入和 BasePass 读取声明处理深度附件到采样状态的转换。BasePass 用深度比较调节
-  Lambert 直射光。立体场景与 Win64 取样位置见 [SolidGeometry.md](SolidGeometry.md)。
+- 将投影体的世界包围盒投影到光源空间，建立单方向光的正交覆盖范围。使用独立于主相机可见网格的投影体列表，支持屏幕外物体向屏幕内投影。
+- 每个帧槽保存一张 1024×1024 `D32_FLOAT` 深度纹理和 Set 0 `FViewUniforms` 中的 `ShadowWorldToLight` 与 `ShadowParams`。RFG 根据 `ShadowDepth` 写入和 `BasePass` 读取自动推导深度附件到采样状态的屏障。
+- `BasePass` 通过 `Shading/Shadow.lsi` 与硬件比较采样器执行 3×3 PCF 软阴影滤波。
 
-#### `FSceneColorCompositePass`
+#### `FPostProcessPass`
 
-- Setup 只读取同一 SceneColor 并写/输出 BackBuffer，因此真实的 BasePass→Composite
-  依赖和 RenderTarget→ShaderRead barrier 完全由 RFG 推导；Composite 不读取 depth。
-- Record 仅使用 RHI render pass、pipeline、bind group 与 fullscreen draw，不含 Vulkan API。
-- 即使 BasePass 零可见 mesh，Composite 仍采样并输出 clear SceneColor。
+- Setup 读取 HDR `SceneColor` 并写/输出 BackBuffer，由 RFG 推导 `BasePass -> PostProcessPass` 依赖及 `RenderTarget -> ShaderResource` 屏障；PostProcess 不读取 depth。
+- Record 仅使用 RHI render pass、pipeline、Set 0 bind group 与全屏三角形绘制，通过 `PostProcessPS.lsf` 的 ACESFit 将 HDR 映射到 BackBuffer。
+- 即使 BasePass 零可见 mesh，PostProcess 仍采样并输出清屏后的色调映射结果。
 
 ### 5.2 SimpleRenderPipeline
 
@@ -290,7 +263,7 @@ sink 缺失或拒绝时不会提交，未转移资源仍由 RFG 精确清理。
 3. **场景数据范围**：已有主相机、CPU 视锥剔除、单方向光和单张方向光阴影图。LOD 与 occlusion culling 留给后续阶段。
 4. **单视图限制**：`FRenderer::RenderFrame` 仅取 `ViewFamily.Views.front()`，多视口、分屏和级联阴影仍待扩展。
 5. **同步资产路径**：Asset registry 和 WorldRenderer snapshot build 仍同步执行，没有异步加载或 render thread。
-6. **无后处理框架**：无 Bloom、Tone Mapping、AA 等后处理 Pass 的标准注册与组合机制。
+6. **无多阶段后处理链框架**：ACESFit Tone Mapping 已通过独立 `FPostProcessPass` 接入，Bloom、AA 等多阶段后处理 Pass 的标准注册与组合机制待扩展。
 7. **Transient 暂无跨帧复用池**：RFG-owned transient 已绑定 exact frame slot 并在 fence 完成后安全销毁，但尚未实现跨帧 aliasing/复用池或显存预算策略。
 
 ---
@@ -338,14 +311,16 @@ sink 缺失或拒绝时不会提交，未转移资源仍由 RFG 精确清理。
 | `Public/Renderer/ShadingPath.h` | `EShadingPath` |
 | `Public/Renderer/SimpleRenderPass.h` | `FSimpleRenderPass` |
 | `Public/Renderer/SimpleRenderPipeline.h` | `FSimpleRenderPipeline` |
-| `Public/Renderer/BasePass.h` | BasePass attachment、indexed draw、128 字节对象常量和 32 字节帧灯光常量 |
-| `Public/Renderer/RenderAssetProvider.h` | BasePass 网格、材质、同步纹理上传及会话缓存 |
-| `Public/Renderer/BasePassCompositePipeline.h` | 默认 Pass 排序与绑定 |
+| `Public/Renderer/ShaderContracts.h` | C++ 与 `Engine/Shaders/Contracts/*.lsi` 对齐的 Set 0/1 与 PushConstant 契约 |
+| `Public/Renderer/BasePass.h` | BasePass、双帧槽 Set 0 View/Light/Shadow 资源与阴影 Pass |
+| `Public/Renderer/PostProcessPass.h` | 独立的 HDR SceneColor PostProcess Pass 与 `FPostProcessPassResources` |
+| `Public/Renderer/RenderAssetProvider.h` | BasePass 网格、Set 1 材质 UBO、CPU 线性 Mipmap 上传及会话缓存 |
+| `Public/Renderer/SceneRenderPipeline.h` | 默认 `ShadowDepth → BasePass → PostProcessPass` 场景渲染管线 |
 | `Public/Renderer/RendererMinimal.h` | 模块统一头文件（聚合包含） |
 | `Private/Renderer/Renderer.cpp` | `FRenderer` 实现 |
 | `Private/Renderer/RenderFrameScheduler.cpp` | 两槽 Acquire/record/Submit/Present 状态机 |
 | `Private/Renderer/RenderGraphBuilderBridge.cpp` | `FRenderGraphBuilderBridge` 实现 |
 | `Private/Renderer/Passes/BasePass.cpp` | BasePass preflight、RFG Setup 与 RHI Record |
-| `Private/Renderer/Passes/DirectionalShadow.cpp` | 阴影帧槽资源、光源正交变换和深度 Pass |
-| `Private/Renderer/Passes/SceneColorCompositePass.h` | backend-neutral SceneColor composite pass |
-| `Private/Renderer/Pipelines/BasePassCompositePipeline.cpp` | ShadowDepth、BasePass、Composite 计划构建 |
+| `Private/Renderer/Passes/DirectionalShadow.cpp` | Set 0 View/Shadow 帧槽资源、光源正交变换和深度 Pass |
+| `Private/Renderer/Passes/PostProcessPass.cpp` | 独立 `FPostProcessPass` 的校验、RFG Setup 与 RHI Record |
+| `Private/Renderer/Pipelines/SceneRenderPipeline.cpp` | `ShadowDepth`、`BasePass`、`PostProcessPass` 管线计划构建 |

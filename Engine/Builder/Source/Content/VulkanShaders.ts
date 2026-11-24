@@ -6,11 +6,17 @@ import type { CustomActionDescriptor } from "../Configuration/Types.ts";
 
 export interface VulkanShader {
     readonly Name: string;
+    readonly Source?: string;
     readonly Stage: "vert" | "frag";
     readonly EntryPoint: string;
 }
 
-export const BasePassShadowPixelShader = { Name: "BasePassShadowPS", Stage: "frag", EntryPoint: "MainPS" } as const;
+export const BasePassPixelShader = {
+    Name: "BasePassPS",
+    Source: "Passes/BasePassPS.lsf",
+    Stage: "frag",
+    EntryPoint: "MainPS",
+} as const;
 
 const CompilerAction = fileURLToPath(new URL("./CompileVulkanShader.ts", import.meta.url));
 const ActionSupport = fileURLToPath(import.meta.url);
@@ -117,8 +123,8 @@ export function WalkVulkanShaderSources(
 export function CreateVulkanShaderActions(ShaderRoot: string, Shaders: readonly VulkanShader[]): CustomActionDescriptor[] {
     const Compiler = FindVulkanShaderCompiler();
     const ToolInputs = Compiler ? [CompilerAction, ActionSupport, Compiler] : [CompilerAction, ActionSupport];
-    return Shaders.map(({ Name, Stage, EntryPoint }) => {
-        const Source = Path.resolve(ShaderRoot, `${Name}.lsf`);
+    return Shaders.map(({ Name, Source: RelativeSource, Stage, EntryPoint }) => {
+        const Source = Path.resolve(ShaderRoot, RelativeSource ?? `${Name}.lsf`);
         const Output = `[engine.Binaries]/Shaders/Vulkan/${Name}.spv`;
         return {
             Id: `CompileShader_${Name}`,

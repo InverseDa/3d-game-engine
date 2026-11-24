@@ -1,5 +1,6 @@
 #include "Renderer/BasePass.h"
-#include "Renderer/BasePassCompositePipeline.h"
+#include "Renderer/SceneRenderPipeline.h"
+#include "Renderer/ShaderContracts.h"
 
 #include "Compile/RFGCompiledPlan.h"
 #include "Compile/RFGCompiler.h"
@@ -15,8 +16,8 @@
 #include "Record/RFGRecordedGraph.h"
 #include "Renderer/RenderAssetProvider.h"
 #include "Renderer/RenderGraphBuilderBridge.h"
-#include "Renderer/RendererFrameContext.h"
 #include "Renderer/RenderView.h"
+#include "Renderer/RendererFrameContext.h"
 
 #include <cmath>
 #include <cstdio>
@@ -37,17 +38,17 @@ int Expect(const bool bCondition, const char* const Name)
     return 1;
 }
 
-constexpr EShaderStage BasePassStages = static_cast<EShaderStage>(static_cast<uint8>(EShaderStage::Vertex) | static_cast<uint8>(EShaderStage::Pixel));
+constexpr EShaderStage BasePassStages = EShaderStage::Vertex | EShaderStage::Pixel;
 
 class FBasePassTestBuffer final : public FRHIBuffer
 {
 public:
-    void* Map(const uint64 Offset, const uint64 Size) override { return bMapFails || Offset != 0 || Size != sizeof(Bytes) ? nullptr : Bytes; }
+    void* Map(const uint64 Offset, const uint64 Size) override { return bMapFails || Offset != 0 || Size > sizeof(Bytes) ? nullptr : Bytes; }
     void Unmap() override {}
     const FRHIBufferDesc& GetDesc() const override { return Desc; }
 
     FRHIBufferDesc Desc;
-    uint8 Bytes[sizeof(FBasePassLightConstants)]{};
+    uint8 Bytes[sizeof(FViewUniforms)]{};
     bool bMapFails = false;
 };
 
@@ -95,6 +96,7 @@ public:
 class FBasePassTestSampler final : public FRHISampler
 {
 public:
+    explicit FBasePassTestSampler(const FRHISamplerDesc& InDesc = {}) : Desc(InDesc) {}
     const FRHISamplerDesc& GetDesc() const override { return Desc; }
 
 private:
@@ -127,56 +129,104 @@ public:
         Layout->Desc = Desc;
         return Layout;
     }
-    FRHITexture* CreateTexture(const FRHITextureDesc&) override { return nullptr; }
-    FRHITextureView* CreateTextureView(const FRHITextureViewDesc&) override { return nullptr; }
+    FRHITexture* CreateTexture(const FRHITextureDesc& Desc) override
+    {
+        auto* Texture = new FBasePassTestTexture;
+        Texture->Desc = Desc;
+        return Texture;
+    }
+    FRHITextureView* CreateTextureView(const FRHITextureViewDesc& Desc) override
+    {
+        auto* View = new FBasePassTestTextureView;
+        View->Desc = Desc;
+        return View;
+    }
     FRHIShader* CreateShaderFromFile(EShaderStage, const void*, uint64, const String&) override { return nullptr; }
-    FRHIPipeline_Graphics* CreateGraphicsPipeline(const FRHIPipelineDesc_Graphics&) override { return nullptr; }
+    FRHIPipeline_Graphics* CreateGraphicsPipeline(const FRHIPipelineDesc_Graphics& Desc) override
+    {
+        auto* Pipeline = new FBasePassTestPipeline;
+        Pipeline->Desc = Desc;
+        return Pipeline;
+    }
     FRHICommandAllocator* CreateCommandAllocator(EQueueType) override { return nullptr; }
     FRHICommandList* CreateCommandList(FRHICommandAllocator*) override { return nullptr; }
     FRHISemaphore* CreateBinarySemaphore() override { return nullptr; }
     FRHIFence* CreateFence(bool) override { return nullptr; }
     FRHISwapchain* CreateSwapchain(const FRHISwapchainDesc&) override { return nullptr; }
-    FRHISampler* CreateSampler(const FRHISamplerDesc&) override { return nullptr; }
+    FRHISampler* CreateSampler(const FRHISamplerDesc& Desc) override
+    {
+        LastSamplerDesc = Desc;
+        return new FBasePassTestSampler(Desc);
+    }
 
     uint32 GroupAttempts = 0;
     uint32 FailGroupAttempt = 2;
+    FRHISamplerDesc LastSamplerDesc;
 };
 
-int RunFrameLightingTests()
+int RunViewFrameSlotTests()
 {
     FBasePassTestDevice Device;
-    FBasePassFrameLighting Lighting;
-    FBasePassLightBinding Slot0;
-    FBasePassLightBinding Slot1;
-    int Failures = Expect(!Lighting.Initialize(Device) && Lighting.GetLayout() == nullptr && !Lighting.WriteSlot(0, {}, Slot0), "failed frame lighting initialization can be retried");
-    if (!Lighting.Initialize(Device))
-    {
-        return Failures + Expect(false, "initialize light buffers for every slot");
-    }
+    FDirectionalShadowMaps ViewSlots;
+    FRenderScene Scene;
+    auto& Camera = Scene.Cameras.EmplaceBack();
+    Camera.PrimitiveId = {1, 1};
+    Camera.WorldPosition = Math::Vector3f(1.0f, 2.0f, 3.0f);
+    Camera.ViewProjection = Math::Matrix4f::Identity();
+    Camera.ViewProjection(0, 0) = 2.0f;
 
-    FRenderLightProxy Light;
-    Light.PrimitiveId = {1, 1};
-    Light.DirectionToLight = Math::Vector3f(0.0f, 0.0f, 1.0f);
-    Light.Radiance = Math::Vector3f(0.5f, 0.25f, 0.125f);
-    if (!Lighting.WriteSlot(0, {&Light, 1}, Slot0))
+    FDirectionalShadowFrame Slot0;
+    FDirectionalShadowFrame Slot1;
+    int Failures = Expect(!ViewSlots.Initialize(Device) && ViewSlots.GetLayout() == nullptr && !ViewSlots.PrepareFrame(0, Scene, Slot0), "failed Set 0 view slot initialization cleans up and can be retried");
+    if (!ViewSlots.Initialize(Device))
     {
-        return Failures + Expect(false, "write the first slot");
+        return Failures + Expect(false, "initialize Set 0 view slots");
     }
-    Light.DirectionToLight[2] = -1.0f;
-    if (!Lighting.WriteSlot(1, {&Light, 1}, Slot1))
+    Failures += Expect(Device.LastSamplerDesc.bEnableCompare && Device.LastSamplerDesc.CompareFunc == ECompareFunction::LessEqual && Device.LastSamplerDesc.MinFilter == ESamplerFilter::Linear && Device.LastSamplerDesc.MagFilter == ESamplerFilter::Linear, "shadow sampler uses linear hardware depth comparison for PCF");
+
+    auto& Light = Scene.Lights.EmplaceBack();
+    Light.PrimitiveId = {1, 2};
+    Light.DirectionToLight = Math::Vector3f(0.0f, 0.0f, 1.0f);
+    Light.Radiance = Math::Vector3f(2.5f, 1.25f, 0.5f);
+    if (!ViewSlots.PrepareFrame(0, Scene, Slot0))
     {
-        return Failures + Expect(false, "write the second slot");
+        return Failures + Expect(false, "prepare frame slot 0");
+    }
+    Camera.WorldPosition = Math::Vector3f(-4.0f, 5.0f, 6.0f);
+    Light.DirectionToLight[2] = -1.0f;
+    if (!ViewSlots.PrepareFrame(1, Scene, Slot1))
+    {
+        return Failures + Expect(false, "prepare frame slot 1");
     }
     const auto ReadSlot = [](FRHIBuffer* Buffer) {
-        FBasePassLightConstants Constants;
-        std::memcpy(&Constants, static_cast<FBasePassTestBuffer*>(Buffer)->Bytes, sizeof(Constants));
-        return Constants;
+        FViewUniforms Uniforms;
+        std::memcpy(&Uniforms, static_cast<FBasePassTestBuffer*>(Buffer)->Bytes, sizeof(Uniforms));
+        return Uniforms;
     };
-    Failures += Expect(Slot0.Buffer != Slot1.Buffer && Slot0.BindGroup != Slot1.BindGroup && ReadSlot(Slot0.Buffer).DirectionAndEnabled == Math::Vector4f(0.0f, 0.0f, 1.0f, 1.0f) && ReadSlot(Slot1.Buffer).DirectionAndEnabled == Math::Vector4f(0.0f, 0.0f, -1.0f, 1.0f) && ReadSlot(Slot0.Buffer).Radiance == Math::Vector4f(0.5f, 0.25f, 0.125f, 0.0f), "alternating directional lights reach distinct frame slots");
-    Failures += Expect(Lighting.WriteSlot(0, {}, Slot0) && ReadSlot(Slot0.Buffer).DirectionAndEnabled == Math::Vector4f() && ReadSlot(Slot0.Buffer).Radiance == Math::Vector4f() && ReadSlot(Slot1.Buffer).DirectionAndEnabled[3] == 1.0f, "disabling one light clears all its slot bytes and preserves the other slot");
-    static_cast<FBasePassTestBuffer*>(Slot1.Buffer)->bMapFails = true;
-    FBasePassLightBinding Candidate = Slot0;
-    Failures += Expect(!Lighting.WriteSlot(1, {}, Candidate) && Candidate.Buffer == Slot0.Buffer && ReadSlot(Slot1.Buffer).DirectionAndEnabled[3] == 1.0f && !Lighting.WriteSlot(2, {}, Candidate), "mapping or slot errors preserve the previous binding and light bytes");
+    const FViewUniforms U0 = ReadSlot(Slot0.View.UniformBuffer);
+    const FViewUniforms U1 = ReadSlot(Slot1.View.UniformBuffer);
+    Failures += Expect(Slot0.View.UniformBuffer != Slot1.View.UniformBuffer && Slot0.View.BindGroup != Slot1.View.BindGroup &&
+                       U0.CameraWorldPosition == Math::Vector4f(1.0f, 2.0f, 3.0f, 1.0f) &&
+                       U1.CameraWorldPosition == Math::Vector4f(-4.0f, 5.0f, 6.0f, 1.0f) &&
+                       U0.LightDirectionAndEnabled == Math::Vector4f(0.0f, 0.0f, 1.0f, 1.0f) &&
+                       U1.LightDirectionAndEnabled == Math::Vector4f(0.0f, 0.0f, -1.0f, 1.0f) &&
+                       U0.LightRadiance == Math::Vector4f(2.5f, 1.25f, 0.5f, 0.0f) &&
+                       U0.ViewProjection(0, 0) == 2.0f,
+                       "alternating view and directional light data reach distinct frame slots");
+
+    Scene.Lights.Clear();
+    Failures += Expect(ViewSlots.PrepareFrame(0, Scene, Slot0) &&
+                       ReadSlot(Slot0.View.UniformBuffer).LightDirectionAndEnabled == Math::Vector4f() &&
+                       ReadSlot(Slot0.View.UniformBuffer).LightRadiance == Math::Vector4f() &&
+                       ReadSlot(Slot1.View.UniformBuffer).LightDirectionAndEnabled[3] == 1.0f,
+                       "disabling directional light clears slot 0 light bytes without affecting slot 1");
+
+    static_cast<FBasePassTestBuffer*>(Slot1.View.UniformBuffer)->bMapFails = true;
+    FDirectionalShadowFrame Candidate = Slot0;
+    Failures += Expect(!ViewSlots.PrepareFrame(1, Scene, Candidate) && Candidate.View.UniformBuffer == Slot0.View.UniformBuffer &&
+                       ReadSlot(Slot1.View.UniformBuffer).LightDirectionAndEnabled[3] == 1.0f &&
+                       !ViewSlots.PrepareFrame(2, Scene, Candidate),
+                       "mapping or slot index errors preserve previous binding and slot bytes");
     return Failures;
 }
 
@@ -186,8 +236,8 @@ enum class EBasePassCommandEvent : uint8
     BeginRenderPass,
     SetViewport,
     SetScissor,
+    BindView,
     BindMaterial,
-    BindLight,
     SetVertex,
     SetIndex,
     PushConstants,
@@ -205,7 +255,7 @@ struct FRecordedPushConstants
 {
     EShaderStage Stage = EShaderStage::None;
     uint32 Size = 0;
-    uint8 Bytes[sizeof(FBasePassObjectConstants)]{};
+    uint8 Bytes[sizeof(FObjectConstants)]{};
 };
 
 class FBasePassTestCommandList final : public FRHICommandList
@@ -253,10 +303,10 @@ public:
     }
     void SetBindGroup(uint32 SetIndex, FRHIBindGroup* BindGroup) override
     {
-        if (SetIndex == FBasePassFrameLighting::SetIndex)
+        if (SetIndex == ShaderBindings::BasePassViewSet)
         {
-            Events.PushBack(EBasePassCommandEvent::BindLight);
-            Lights.PushBack(BindGroup);
+            Events.PushBack(EBasePassCommandEvent::BindView);
+            Views.PushBack(BindGroup);
             return;
         }
         Events.PushBack(EBasePassCommandEvent::BindMaterial);
@@ -284,9 +334,9 @@ public:
 
     Array<EBasePassCommandEvent> Events;
     Array<FRHIPipeline_Graphics*> Pipelines;
+    Array<FRHIBindGroup*> Views;
     Array<FRHIBindGroup*> Materials;
     Array<uint32> MaterialSets;
-    Array<FRHIBindGroup*> Lights;
     Array<FRHIBuffer*> VertexBuffers;
     Array<FRecordedIndexBinding> IndexBuffers;
     Array<FRecordedPushConstants> Pushes;
@@ -304,59 +354,98 @@ struct FBasePassFixture
     {
         Color.Desc.Width = 640;
         Color.Desc.Height = 480;
-        Color.Desc.Format = EPixelFormat::B8G8R8A8_SRGB;
+        Color.Desc.Format = SceneColorFormat;
         Color.Desc.bIsRenderTarget = true;
         Color.Desc.bIsShaderResource = true;
         ColorView.Desc.Texture = &Color;
-        ColorView.Desc.Format = EPixelFormat::B8G8R8A8_SRGB;
+        ColorView.Desc.Format = SceneColorFormat;
 
         Depth.Desc.Width = 640;
         Depth.Desc.Height = 480;
-        Depth.Desc.Format = EPixelFormat::D32_FLOAT;
+        Depth.Desc.Format = SceneDepthFormat;
         Depth.Desc.bIsDepthStencil = true;
         DepthView.Desc.Texture = &Depth;
-        DepthView.Desc.Format = EPixelFormat::D32_FLOAT;
+        DepthView.Desc.Format = SceneDepthFormat;
 
         Resources.SceneColorTexture = &Color;
         Resources.SceneColorView = &ColorView;
         Resources.SceneDepthTexture = &Depth;
         Resources.SceneDepthView = &DepthView;
 
-        LightLayout.Desc.SetIndex = FBasePassFrameLighting::SetIndex;
-        LightLayout.Desc.Bindings.PushBack({FBasePassFrameLighting::BindingIndex, 1, ERHIBindGroupItemType::UniformBuffer, EShaderStage::Pixel});
-        LightBuffer.Desc.Size = sizeof(FBasePassLightConstants);
-        LightBuffer.Desc.UsageFlag = static_cast<uint32>(EBufferUsageFlags::UniformBuffer);
-        LightGroup.Desc.Layout = &LightLayout;
-        auto& LightItem = LightGroup.Desc.Items.EmplaceBack();
-        LightItem.Buffer = &LightBuffer;
-        LightItem.Range = sizeof(FBasePassLightConstants);
-        Resources.Light = {&LightBuffer, &LightGroup};
+        ViewLayout.Desc.SetIndex = ShaderBindings::BasePassViewSet;
+        ViewLayout.Desc.Bindings.PushBack({ShaderBindings::ViewUniformsBinding, 1, ERHIBindGroupItemType::UniformBuffer, BasePassStages});
+        ViewLayout.Desc.Bindings.PushBack({ShaderBindings::ShadowDepthBinding, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel});
+        ViewLayout.Desc.Bindings.PushBack({ShaderBindings::ShadowSamplerBinding, 1, ERHIBindGroupItemType::Sampler, EShaderStage::Pixel});
+
+        ViewUniformBuffer.Desc.Size = sizeof(FViewUniforms);
+        ViewUniformBuffer.Desc.UsageFlag = static_cast<uint32>(EBufferUsageFlags::UniformBuffer);
+        ShadowDepth.Desc.Width = 1024;
+        ShadowDepth.Desc.Height = 1024;
+        ShadowDepth.Desc.Format = SceneDepthFormat;
+        ShadowDepth.Desc.bIsDepthStencil = true;
+        ShadowDepth.Desc.bIsShaderResource = true;
+        ShadowDepthView.Desc.Texture = &ShadowDepth;
+        ShadowDepthView.Desc.Format = SceneDepthFormat;
+
+        ViewGroup.Desc.Layout = &ViewLayout;
+        auto& ViewUboItem = ViewGroup.Desc.Items.EmplaceBack();
+        ViewUboItem.Binding = ShaderBindings::ViewUniformsBinding;
+        ViewUboItem.Buffer = &ViewUniformBuffer;
+        ViewUboItem.Range = sizeof(FViewUniforms);
+        auto& ShadowTexItem = ViewGroup.Desc.Items.EmplaceBack();
+        ShadowTexItem.Binding = ShaderBindings::ShadowDepthBinding;
+        ShadowTexItem.TextureView = &ShadowDepthView;
+        auto& ShadowSamplerItem = ViewGroup.Desc.Items.EmplaceBack();
+        ShadowSamplerItem.Binding = ShaderBindings::ShadowSamplerBinding;
+        ShadowSamplerItem.Sampler = &ShadowSampler;
+        Resources.View = {&ViewUniformBuffer, &ShadowDepth, &ViewGroup};
+
+        MaterialLayout.Desc.SetIndex = ShaderBindings::BasePassMaterialSet;
+        MaterialLayout.Desc.Bindings.PushBack({ShaderBindings::MaterialUniformsBinding, 1, ERHIBindGroupItemType::UniformBuffer, EShaderStage::Pixel});
+        MaterialLayout.Desc.Bindings.PushBack({ShaderBindings::BaseColorTextureBinding, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel});
+        MaterialLayout.Desc.Bindings.PushBack({ShaderBindings::MaterialSamplerBinding, 1, ERHIBindGroupItemType::Sampler, EShaderStage::Pixel});
 
         ConfigurePipeline(Pipeline);
         Resources.Pipeline = &Pipeline;
-        Layout.Desc.SetIndex = 0;
-        Pipeline.Desc.BindGroupLayouts.PushBack(&Layout);
-        Pipeline.Desc.BindGroupLayouts.PushBack(&LightLayout);
+        Pipeline.Desc.BindGroupLayouts.PushBack(&ViewLayout);
+        Pipeline.Desc.BindGroupLayouts.PushBack(&MaterialLayout);
+
         for (std::size_t Index = 0; Index < 3; ++Index)
         {
+            MaterialBuffers[Index].Desc.Size = sizeof(FMaterialUniforms);
+            MaterialBuffers[Index].Desc.UsageFlag = static_cast<uint32>(EBufferUsageFlags::UniformBuffer);
+            Samples[Index].Desc.Width = 4;
+            Samples[Index].Desc.Height = 4;
+            Samples[Index].Desc.MipLevels = 3;
             Samples[Index].Desc.Format = EPixelFormat::R8G8B8A8_SRGB;
             Samples[Index].Desc.bIsShaderResource = true;
             SampleViews[Index].Desc.Texture = &Samples[Index];
             SampleViews[Index].Desc.Format = EPixelFormat::R8G8B8A8_SRGB;
-            Groups[Index].Desc.Layout = &Layout;
-            FRHIBindGroupItem Image;
-            Image.TextureView = &SampleViews[Index];
-            Groups[Index].Desc.Items.PushBack(Image);
+            SampleViews[Index].Desc.MipLevels = 3;
+            Groups[Index].Desc.Layout = &MaterialLayout;
+            FRHIBindGroupItem UboItem;
+            UboItem.Binding = ShaderBindings::MaterialUniformsBinding;
+            UboItem.Buffer = &MaterialBuffers[Index];
+            UboItem.Range = sizeof(FMaterialUniforms);
+            Groups[Index].Desc.Items.PushBack(UboItem);
+            FRHIBindGroupItem ImageItem;
+            ImageItem.Binding = ShaderBindings::BaseColorTextureBinding;
+            ImageItem.TextureView = &SampleViews[Index];
+            Groups[Index].Desc.Items.PushBack(ImageItem);
             FRHIBindGroupItem SamplerItem;
-            SamplerItem.Binding = 1;
+            SamplerItem.Binding = ShaderBindings::MaterialSamplerBinding;
             SamplerItem.Sampler = &Sampler;
             Groups[Index].Desc.Items.PushBack(SamplerItem);
             Materials[Index].PassMask = ERenderMeshPassMask::SceneColor;
+            Materials[Index].MaterialUniformBuffer = &MaterialBuffers[Index];
             Materials[Index].BaseColorTexture = &Samples[Index];
             Materials[Index].MaterialBindGroup = &Groups[Index];
         }
+        MaterialBuffers[3].Desc = MaterialBuffers[0].Desc;
         Groups[3].Desc = Groups[0].Desc;
+        Groups[3].Desc.Items[0].Buffer = &MaterialBuffers[3];
         Materials[3] = Materials[0];
+        Materials[3].MaterialUniformBuffer = &MaterialBuffers[3];
         Materials[3].MaterialBindGroup = &Groups[3];
 
         VertexBuffers[0].Desc.Size = 256;
@@ -384,16 +473,16 @@ struct FBasePassFixture
         ConfigureMesh(Scene.Meshes[0], 2, 0, EPixelFormat::R16_UINT, 3);
         ConfigureMesh(Scene.Meshes[1], 3, 1, EPixelFormat::R32_UINT, 6);
         Scene.Meshes[0].LocalToWorld(0, 3) = 2.0f;
-        Materials[0].BaseColor = Math::Vector4f(1.0f, 0.25f, 0.5f, 19.0f);
+        Materials[0].BaseColor = Math::Vector4f(1.0f, 0.25f, 0.5f, 1.0f);
         Scene.Meshes[1].LocalToWorld(1, 3) = -3.0f;
-        Materials[1].BaseColor = Math::Vector4f(4.0f, 2.0f, 1.0f, -7.0f);
+        Materials[1].BaseColor = Math::Vector4f(4.0f, 2.0f, 1.0f, 1.0f);
     }
 
     static void ConfigurePipeline(FBasePassTestPipeline& Pipeline)
     {
         Pipeline.Desc.RenderTargetCount = 1;
-        Pipeline.Desc.RenderTargetFormats[0] = EPixelFormat::B8G8R8A8_SRGB;
-        Pipeline.Desc.DepthStencilFormat = EPixelFormat::D32_FLOAT;
+        Pipeline.Desc.RenderTargetFormats[0] = SceneColorFormat;
+        Pipeline.Desc.DepthStencilFormat = SceneDepthFormat;
         Pipeline.Desc.DepthStencilState.bDepthTestEnable = true;
         Pipeline.Desc.DepthStencilState.bDepthWriteEnable = true;
         Pipeline.Desc.DepthStencilState.DepthFunc = ECompareFunction::Less;
@@ -402,7 +491,7 @@ struct FBasePassFixture
         Pipeline.Desc.VertexBindings.Back().Stride = sizeof(FBasePassVertex);
         Pipeline.Desc.VertexBindings.Back().bPerInstance = false;
         Pipeline.Desc.PushConstants.StageFlags = BasePassStages;
-        Pipeline.Desc.PushConstants.Size = sizeof(FBasePassObjectConstants);
+        Pipeline.Desc.PushConstants.Size = sizeof(FObjectConstants);
     }
 
     void ConfigureMesh(FRenderMeshProxy& Primitive, const uint64 PrimitiveValue, const uint32 ResourceIndex, const EPixelFormat IndexFormat, const uint32 IndexCount)
@@ -424,11 +513,15 @@ struct FBasePassFixture
     FBasePassTestTextureView ColorView;
     FBasePassTestTextureView DepthView;
     FBasePassResources Resources;
-    FBasePassTestBindGroupLayout Layout;
-    FBasePassTestBindGroupLayout LightLayout;
-    FBasePassTestBuffer LightBuffer;
-    FBasePassTestBindGroup LightGroup;
+    FBasePassTestBindGroupLayout ViewLayout;
+    FBasePassTestBuffer ViewUniformBuffer;
+    FBasePassTestTexture ShadowDepth;
+    FBasePassTestTextureView ShadowDepthView;
+    FBasePassTestSampler ShadowSampler;
+    FBasePassTestBindGroup ViewGroup;
+    FBasePassTestBindGroupLayout MaterialLayout;
     FBasePassTestSampler Sampler;
+    FBasePassTestBuffer MaterialBuffers[4];
     FBasePassTestTexture Samples[3];
     FBasePassTestTextureView SampleViews[3];
     FBasePassTestBindGroup Groups[4];
@@ -491,34 +584,38 @@ int RunBasePassRecordTests()
     RecordBasePass(Pass, Fixture.Scene, Commands);
 
     const bool bAttachments = Commands.BeginRenderPassCount == 1 && Commands.EndRenderPassCount == 1 && Commands.RenderPass.RenderArea.Width == 640 && Commands.RenderPass.RenderArea.Height == 480 && Commands.RenderPass.ColorAttachmentCount == 1 && Commands.RenderPass.ColorAttachments[0].RenderTarget == &Fixture.ColorView && Commands.RenderPass.ColorAttachments[0].LoadOp == EAttachmentLoadOp::Clear && Commands.RenderPass.ColorAttachments[0].StoreOp == EAttachmentStoreOp::Store && Commands.RenderPass.bHasDepthStencil && Commands.RenderPass.DepthStencilAttachment.DepthStencilTarget == &Fixture.DepthView && Commands.RenderPass.DepthStencilAttachment.LoadOp == EAttachmentLoadOp::Clear && Commands.RenderPass.DepthStencilAttachment.StoreOp == EAttachmentStoreOp::Store && Commands.RenderPass.DepthStencilAttachment.ClearDepth == 1.0f && Commands.Viewport.Width == 640.0f && Commands.Viewport.Height == 480.0f && Commands.Scissor.Width == 640 && Commands.Scissor.Height == 480;
-    Failures += Expect(bAttachments, "BasePass clears and stores matching SceneColor and depth attachments");
+    Failures += Expect(bAttachments, "BasePass clears and stores matching HDR SceneColor and depth attachments");
 
     Failures += Expect(Commands.VertexBuffers.Size() == 2 && Commands.VertexBuffers[0] == &Fixture.VertexBuffers[0] && Commands.VertexBuffers[1] == &Fixture.VertexBuffers[1] && Commands.IndexBuffers.Size() == 2 && Commands.IndexBuffers[0].Buffer == &Fixture.IndexBuffers[0] && Commands.IndexBuffers[0].Format == EPixelFormat::R16_UINT && Commands.IndexBuffers[1].Buffer == &Fixture.IndexBuffers[1] && Commands.IndexBuffers[1].Format == EPixelFormat::R32_UINT && Commands.DrawIndexCounts.Size() == 2 && Commands.DrawIndexCounts[0] == 3 && Commands.DrawIndexCounts[1] == 6, "BasePass preserves immutable snapshot order for indexed R16 and R32 draws");
 
     bool bPushConstantsValid = Commands.Pushes.Size() == 2;
     if (bPushConstantsValid)
     {
-        FBasePassObjectConstants First;
-        FBasePassObjectConstants Second;
+        FObjectConstants First;
+        FObjectConstants Second;
         std::memcpy(&First, Commands.Pushes[0].Bytes, sizeof(First));
         std::memcpy(&Second, Commands.Pushes[1].Bytes, sizeof(Second));
-        bPushConstantsValid = Commands.Pushes[0].Stage == BasePassStages && Commands.Pushes[0].Size == sizeof(First) && Commands.Pushes[1].Stage == BasePassStages && Commands.Pushes[1].Size == sizeof(Second) && MatrixEquals(First.LocalToClip, Fixture.Scene.Meshes[0].LocalToWorld) && MatrixEquals(Second.LocalToClip, Fixture.Scene.Meshes[1].LocalToWorld) && First.BaseColor == Math::Vector4f(1.0f, 0.25f, 0.5f, 0.0f) && Second.BaseColor == Math::Vector4f(4.0f, 2.0f, 1.0f, 1.0f) && First.NormalToWorldRows[0] == Math::Vector4f() && Second.NormalToWorldRows[0] == Math::Vector4f(0.5f, 0.0f, 0.0f, 0.0f);
+        bPushConstantsValid = Commands.Pushes[0].Stage == BasePassStages && Commands.Pushes[0].Size == sizeof(First) &&
+            Commands.Pushes[1].Stage == BasePassStages && Commands.Pushes[1].Size == sizeof(Second) &&
+            MatrixEquals(First.LocalToWorld, Fixture.Scene.Meshes[0].LocalToWorld) &&
+            MatrixEquals(Second.LocalToWorld, Fixture.Scene.Meshes[1].LocalToWorld) &&
+            First.NormalToWorldRows[0] == Math::Vector4f() &&
+            Second.NormalToWorldRows[0] == Math::Vector4f(0.5f, 0.0f, 0.0f, 1.0f);
     }
-    Failures += Expect(bPushConstantsValid, "BasePass records the 128-byte transform, material, and authored normal rows");
+    Failures += Expect(bPushConstantsValid, "BasePass records 112-byte LocalToWorld and authored normal rows with normal flag");
 
     const EBasePassCommandEvent ExpectedEvents[] = {
         EBasePassCommandEvent::BindPipeline,
         EBasePassCommandEvent::BeginRenderPass,
         EBasePassCommandEvent::SetViewport,
         EBasePassCommandEvent::SetScissor,
+        EBasePassCommandEvent::BindView,
         EBasePassCommandEvent::BindMaterial,
-        EBasePassCommandEvent::BindLight,
         EBasePassCommandEvent::SetVertex,
         EBasePassCommandEvent::SetIndex,
         EBasePassCommandEvent::PushConstants,
         EBasePassCommandEvent::DrawIndexed,
         EBasePassCommandEvent::BindMaterial,
-        EBasePassCommandEvent::BindLight,
         EBasePassCommandEvent::SetVertex,
         EBasePassCommandEvent::SetIndex,
         EBasePassCommandEvent::PushConstants,
@@ -530,8 +627,8 @@ int RunBasePassRecordTests()
     {
         bEventOrder = Commands.Events[Index] == ExpectedEvents[Index];
     }
-    Failures += Expect(bEventOrder && Commands.Pipelines.Size() == 1 && Commands.Pipelines[0] == &Fixture.Pipeline,
-                       "BasePass uses its own pipeline for all draws and preserves command order");
+    Failures += Expect(bEventOrder && Commands.Pipelines.Size() == 1 && Commands.Pipelines[0] == &Fixture.Pipeline && Commands.Views.Size() == 1 && Commands.Views[0] == &Fixture.ViewGroup,
+                       "BasePass binds Set 0 view once per pass and binds Set 1 material per draw");
 
     Fixture.Scene.Meshes.PushBack(Fixture.Scene.Meshes[0]);
     Fixture.Scene.Meshes.Back().PrimitiveId = {7, 4};
@@ -541,12 +638,12 @@ int RunBasePassRecordTests()
     Fixture.Scene.Meshes.Back().Material = &Fixture.Materials[3];
     FBasePassTestCommandList MixedMaterialCommands;
     RecordBasePass(Pass, Fixture.Scene, MixedMaterialCommands);
-    bool bMixBound = MixedMaterialCommands.Materials.Size() == 4 && MixedMaterialCommands.Lights.Size() == 4 && MixedMaterialCommands.DrawIndexCounts.Size() == 4;
+    bool bMixBound = MixedMaterialCommands.Views.Size() == 1 && MixedMaterialCommands.Materials.Size() == 4 && MixedMaterialCommands.DrawIndexCounts.Size() == 4;
     for (std::size_t Index = 0; bMixBound && Index < 4; ++Index)
     {
-        bMixBound = MixedMaterialCommands.Materials[Index] == &Fixture.Groups[Index] && MixedMaterialCommands.MaterialSets[Index] == 0 && MixedMaterialCommands.Lights[Index] == &Fixture.LightGroup;
+        bMixBound = MixedMaterialCommands.Materials[Index] == &Fixture.Groups[Index] && MixedMaterialCommands.MaterialSets[Index] == ShaderBindings::BasePassMaterialSet;
     }
-    Failures += Expect(bMixBound, "BasePass rebinds each material across texture A, white, texture B and shared texture A");
+    Failures += Expect(bMixBound, "BasePass rebinds each Set 1 material across texture A, white, texture B and shared texture A");
 
     Fixture.Scene.Meshes.Clear();
     FBasePassTestCommandList EmptyCommands;
@@ -567,6 +664,13 @@ int RunBasePassPlanValidationTests()
         Failures += Expect(ProducesBasePassPlan(Fixture), "valid BasePass configuration produces exactly one render pass");
         Fixture.Scene.Meshes.Clear();
         Failures += Expect(ProducesBasePassPlan(Fixture), "zero-visible BasePass still produces a clear pass");
+    }
+    {
+        FBasePassFixture Fixture;
+        Fixture.Color.Desc.Format = EPixelFormat::B8G8R8A8_SRGB;
+        Fixture.ColorView.Desc.Format = EPixelFormat::B8G8R8A8_SRGB;
+        Fixture.Pipeline.Desc.RenderTargetFormats[0] = EPixelFormat::B8G8R8A8_SRGB;
+        Failures += Expect(!ProducesBasePassPlan(Fixture), "BasePass rejects non-HDR SceneColor attachment format");
     }
     {
         FBasePassFixture Fixture;
@@ -597,6 +701,11 @@ int RunBasePassPlanValidationTests()
         FBasePassFixture Fixture;
         Fixture.Scene.Meshes[0].MaterialAssetId = FAssetId{};
         Failures += Expect(!ProducesBasePassPlan(Fixture), "BasePass requires persistent material identity on every proxy");
+    }
+    {
+        FBasePassFixture Fixture;
+        Fixture.Materials[0].MaterialUniformBuffer = nullptr;
+        Failures += Expect(!ProducesBasePassPlan(Fixture), "BasePass rejects a material missing its Set 1 uniform buffer");
     }
     {
         FBasePassFixture Fixture;
@@ -633,7 +742,7 @@ int RunBasePassPlanValidationTests()
     return Failures;
 }
 
-int RunBasePassCompositePipelineTests()
+int RunSceneRenderPipelineTests()
 {
     int Failures = 0;
     FBasePassFixture Fixture;
@@ -645,80 +754,86 @@ int RunBasePassCompositePipelineTests()
     FBasePassTestTextureView BackBufferView;
     BackBufferView.Desc.Texture = &BackBuffer;
     BackBufferView.Desc.Format = EPixelFormat::B8G8R8A8_SRGB;
-    FBasePassTestPipeline CompositePipeline;
-    CompositePipeline.Desc.RenderTargetCount = 1;
-    CompositePipeline.Desc.RenderTargetFormats[0] = EPixelFormat::B8G8R8A8_SRGB;
-    CompositePipeline.Desc.DepthStencilFormat = EPixelFormat::Unknown;
-    FBasePassTestBindGroupLayout CompositeBindGroupLayout;
-    CompositeBindGroupLayout.Desc.SetIndex = 0;
-    CompositePipeline.Desc.BindGroupLayouts.PushBack(&CompositeBindGroupLayout);
-    FBasePassTestBindGroup CompositeBindGroup;
-    CompositeBindGroup.Desc.Layout = &CompositeBindGroupLayout;
+    FBasePassTestPipeline PostProcessPipeline;
+    PostProcessPipeline.Desc.RenderTargetCount = 1;
+    PostProcessPipeline.Desc.RenderTargetFormats[0] = EPixelFormat::B8G8R8A8_SRGB;
+    PostProcessPipeline.Desc.DepthStencilFormat = EPixelFormat::Unknown;
+    FBasePassTestBindGroupLayout PostProcessBindGroupLayout;
+    PostProcessBindGroupLayout.Desc.SetIndex = ShaderBindings::PostProcessSet;
+    PostProcessPipeline.Desc.BindGroupLayouts.PushBack(&PostProcessBindGroupLayout);
+    FBasePassTestBindGroup PostProcessBindGroup;
+    PostProcessBindGroup.Desc.Layout = &PostProcessBindGroupLayout;
 
-    FBasePassCompositePipelineDesc Desc;
+    FPostProcessPassResources PostProcessResources;
+    PostProcessResources.SceneColorTexture = Fixture.Resources.SceneColorTexture;
+    PostProcessResources.SceneColorView = Fixture.Resources.SceneColorView;
+    PostProcessResources.BackBufferView = &BackBufferView;
+    PostProcessResources.Pipeline = &PostProcessPipeline;
+    PostProcessResources.BindGroup = &PostProcessBindGroup;
+    Failures += Expect(FPostProcessPass::IsConfigurationValid(PostProcessResources), "standalone PostProcessPass validates its own resources independently");
+
+    FSceneRenderPipelineDesc Desc;
     Desc.BasePassResources = Fixture.Resources;
-    Desc.BackBufferView = &BackBufferView;
-    Desc.CompositePipeline = &CompositePipeline;
-    Desc.CompositeBindGroup = &CompositeBindGroup;
+    Desc.PostProcessResources = PostProcessResources;
     FRendererFrameContext Frame;
     FRenderView View;
     FRenderPipelinePlan Plan;
-    FBasePassCompositePipeline Pipeline(Desc);
+    FSceneRenderPipeline Pipeline(Desc);
     Pipeline.BuildPasses(Frame, Fixture.Scene, View, Plan);
-    Failures += Expect(Plan.Passes.Size() == 2 && StringView(Plan.Passes[0]->GetPassName()) == StringView("BasePass") && StringView(Plan.Passes[1]->GetPassName()) == StringView("CompositeToBackBufferPass"), "combined renderer pipeline emits formal BasePass then SceneColor composite");
+    Failures += Expect(Plan.Passes.Size() == 2 && StringView(Plan.Passes[0]->GetPassName()) == StringView("BasePass") && StringView(Plan.Passes[1]->GetPassName()) == StringView("PostProcessPass"), "scene render pipeline emits BasePass then standalone PostProcessPass");
 
     Fixture.Scene.Meshes.Clear();
     Pipeline.BuildPasses(Frame, Fixture.Scene, View, Plan);
-    Failures += Expect(Plan.Passes.Size() == 2, "zero-visible combined pipeline still clears BasePass and composites SceneColor");
+    Failures += Expect(Plan.Passes.Size() == 2, "zero-visible scene render pipeline still clears BasePass and runs PostProcessPass");
 
-    Desc.CompositeBindGroup = nullptr;
-    FBasePassCompositePipeline MissingBindGroup(Desc);
+    Desc.PostProcessResources.BindGroup = nullptr;
+    FSceneRenderPipeline MissingBindGroup(Desc);
     MissingBindGroup.BuildPasses(Frame, Fixture.Scene, View, Plan);
-    Failures += Expect(Plan.Passes.IsEmpty(), "combined pipeline rejects a missing composite resource");
+    Failures += Expect(Plan.Passes.IsEmpty(), "scene render pipeline rejects a missing PostProcess bind group");
 
-    Desc.CompositeBindGroup = &CompositeBindGroup;
-    CompositePipeline.Desc.RenderTargetFormats[0] = EPixelFormat::R8G8B8A8_SRGB;
-    FBasePassCompositePipeline MismatchedBackBuffer(Desc);
+    Desc.PostProcessResources.BindGroup = &PostProcessBindGroup;
+    PostProcessPipeline.Desc.RenderTargetFormats[0] = EPixelFormat::R8G8B8A8_SRGB;
+    FSceneRenderPipeline MismatchedBackBuffer(Desc);
     MismatchedBackBuffer.BuildPasses(Frame, Fixture.Scene, View, Plan);
-    Failures += Expect(Plan.Passes.IsEmpty(), "combined pipeline rejects composite/backbuffer format mismatch");
+    Failures += Expect(Plan.Passes.IsEmpty(), "scene render pipeline rejects PostProcess/backbuffer format mismatch");
 
-    CompositePipeline.Desc.RenderTargetFormats[0] = EPixelFormat::B8G8R8A8_SRGB;
+    PostProcessPipeline.Desc.RenderTargetFormats[0] = EPixelFormat::B8G8R8A8_SRGB;
     BackBuffer.Desc.bIsRenderTarget = false;
-    FBasePassCompositePipeline NonRenderTargetBackBuffer(Desc);
+    FSceneRenderPipeline NonRenderTargetBackBuffer(Desc);
     NonRenderTargetBackBuffer.BuildPasses(Frame, Fixture.Scene, View, Plan);
-    Failures += Expect(Plan.Passes.IsEmpty(), "combined pipeline rejects a backbuffer without render-target usage");
+    Failures += Expect(Plan.Passes.IsEmpty(), "scene render pipeline rejects a backbuffer without render-target usage");
 
     BackBuffer.Desc.bIsRenderTarget = true;
     BackBuffer.Desc.Format = EPixelFormat::Unknown;
     BackBufferView.Desc.Format = EPixelFormat::Unknown;
-    FBasePassCompositePipeline InvalidBackBufferFormat(Desc);
+    FSceneRenderPipeline InvalidBackBufferFormat(Desc);
     InvalidBackBufferFormat.BuildPasses(Frame, Fixture.Scene, View, Plan);
-    Failures += Expect(Plan.Passes.IsEmpty(), "combined pipeline rejects an invalid effective backbuffer format");
+    Failures += Expect(Plan.Passes.IsEmpty(), "scene render pipeline rejects an invalid effective backbuffer format");
 
     BackBuffer.Desc.Format = EPixelFormat::B8G8R8A8_SRGB;
     BackBufferView.Desc.Format = EPixelFormat::R8G8B8A8_SRGB;
-    FBasePassCompositePipeline MismatchedBackBufferView(Desc);
+    FSceneRenderPipeline MismatchedBackBufferView(Desc);
     MismatchedBackBufferView.BuildPasses(Frame, Fixture.Scene, View, Plan);
-    Failures += Expect(Plan.Passes.IsEmpty(), "combined pipeline validates the effective backbuffer view format");
+    Failures += Expect(Plan.Passes.IsEmpty(), "scene render pipeline validates the effective backbuffer view format");
 
     BackBufferView.Desc.Format = EPixelFormat::B8G8R8A8_SRGB;
-    CompositeBindGroup.Desc.Layout = nullptr;
-    FBasePassCompositePipeline NullBindGroupLayout(Desc);
+    PostProcessBindGroup.Desc.Layout = nullptr;
+    FSceneRenderPipeline NullBindGroupLayout(Desc);
     NullBindGroupLayout.BuildPasses(Frame, Fixture.Scene, View, Plan);
-    Failures += Expect(Plan.Passes.IsEmpty(), "combined pipeline rejects a bind group without its declared layout");
+    Failures += Expect(Plan.Passes.IsEmpty(), "scene render pipeline rejects a bind group without its declared layout");
 
     FBasePassTestBindGroupLayout OtherLayout;
-    OtherLayout.Desc.SetIndex = 0;
-    CompositeBindGroup.Desc.Layout = &OtherLayout;
-    FBasePassCompositePipeline MismatchedBindGroupLayout(Desc);
+    OtherLayout.Desc.SetIndex = ShaderBindings::PostProcessSet;
+    PostProcessBindGroup.Desc.Layout = &OtherLayout;
+    FSceneRenderPipeline MismatchedBindGroupLayout(Desc);
     MismatchedBindGroupLayout.BuildPasses(Frame, Fixture.Scene, View, Plan);
-    Failures += Expect(Plan.Passes.IsEmpty(), "combined pipeline rejects a bind group from a different layout");
+    Failures += Expect(Plan.Passes.IsEmpty(), "scene render pipeline rejects a bind group from a different layout");
 
-    CompositeBindGroup.Desc.Layout = &CompositeBindGroupLayout;
-    CompositeBindGroupLayout.Desc.SetIndex = 1;
-    FBasePassCompositePipeline WrongSetIndex(Desc);
+    PostProcessBindGroup.Desc.Layout = &PostProcessBindGroupLayout;
+    PostProcessBindGroupLayout.Desc.SetIndex = 1;
+    FSceneRenderPipeline WrongSetIndex(Desc);
     WrongSetIndex.BuildPasses(Frame, Fixture.Scene, View, Plan);
-    Failures += Expect(Plan.Passes.IsEmpty(), "combined pipeline requires the composite layout at set zero");
+    Failures += Expect(Plan.Passes.IsEmpty(), "scene render pipeline requires the PostProcess layout at set zero");
     return Failures;
 }
 
@@ -767,9 +882,12 @@ int RunBasePassGraphContractTests()
     const FRFGResourceHandle Vertex0 = Bridge.ImportBuffer("BasePassVertexBuffer", &Fixture.VertexBuffers[0], ERHIResourceState::VertexBuffer);
     const FRFGResourceHandle Index0 = Bridge.ImportBuffer("BasePassIndexBuffer", &Fixture.IndexBuffers[0], ERHIResourceState::IndexBuffer);
     const FRFGResourceHandle Sample = Bridge.ImportTexture("BasePassColorTexture", &Fixture.Samples[0], ERHIResourceState::ShaderResource);
-    const FRFGResourceHandle Light = Bridge.ImportBuffer("BasePassFrameLight", &Fixture.LightBuffer, ERHIResourceState::ConstantBuffer);
+    const FRFGResourceHandle ViewUbo = Bridge.ImportBuffer("BasePassViewUniforms", &Fixture.ViewUniformBuffer, ERHIResourceState::ConstantBuffer);
+    const FRFGResourceHandle ShadowDepth = Bridge.ImportTexture("DirectionalShadowDepth", &Fixture.ShadowDepth, ERHIResourceState::Undefined);
+    const FRFGResourceHandle MatUbo0 = Bridge.ImportBuffer("BasePassMaterialUniforms", &Fixture.MaterialBuffers[0], ERHIResourceState::ConstantBuffer);
+    const FRFGResourceHandle MatUbo3 = Bridge.ImportBuffer("BasePassMaterialUniforms", &Fixture.MaterialBuffers[3], ERHIResourceState::ConstantBuffer);
 
-    const FRFGPassHandle CompositeHandle = Builder.AddPass("Composite", "Composite", {}, ERFGPassFlags::None, ERFGQueueType::Graphics);
+    const FRFGPassHandle PostProcessHandle = Builder.AddPass("PostProcessPass", "PostProcessPass", {}, ERFGPassFlags::None, ERFGQueueType::Graphics);
     FBasePassTestTexture BackBuffer;
     BackBuffer.Desc.Width = 640;
     BackBuffer.Desc.Height = 480;
@@ -781,24 +899,37 @@ int RunBasePassGraphContractTests()
     ColorRead.State = ERHIResourceState::ShaderResource;
     ColorRead.ShaderStage = EShaderStage::Pixel;
     ColorRead.PipelineStage = ERFGPipelineStage::Graphics;
-    Bridge.Read(CompositeHandle, SceneColor, ColorRead);
+    Bridge.Read(PostProcessHandle, SceneColor, ColorRead);
     FRFGAccessDesc BackBufferWrite = ColorRead;
     BackBufferWrite.Access = ERFGAccessType::Write;
     BackBufferWrite.State = ERHIResourceState::RenderTarget;
-    Bridge.Write(CompositeHandle, BackBufferHandle, BackBufferWrite);
+    Bridge.Write(PostProcessHandle, BackBufferHandle, BackBufferWrite);
     Bridge.MarkOutput(BackBufferHandle);
 
     const FRFGRecordedGraph& Graph = Builder.GetRecordedGraph();
     const FRFGPassNode& BaseNode = Graph.GetPassNode(BaseHandle);
-    Failures += Expect(Graph.GetResourceNode(SceneColor).InitialState == ERHIResourceState::Undefined && Graph.GetResourceNode(SceneDepth).InitialState == ERHIResourceState::Undefined && Graph.GetResourceNode(Vertex0).InitialState == ERHIResourceState::VertexBuffer && Graph.GetResourceNode(Index0).InitialState == ERHIResourceState::IndexBuffer && Graph.GetResourceNode(Sample).InitialState == ERHIResourceState::ShaderResource && HasAccess(BaseNode, SceneColor, ERFGAccessType::Write, ERHIResourceState::RenderTarget) && HasAccess(BaseNode, SceneDepth, ERFGAccessType::Write, ERHIResourceState::DepthStencilWrite) && HasAccess(BaseNode, Vertex0, ERFGAccessType::Read, ERHIResourceState::VertexBuffer) && HasAccess(BaseNode, Index0, ERFGAccessType::Read, ERHIResourceState::IndexBuffer) && HasAccess(BaseNode, Sample, ERFGAccessType::Read, ERHIResourceState::ShaderResource, EShaderStage::Pixel) &&
-                           HasAccess(BaseNode, Light, ERFGAccessType::Read, ERHIResourceState::ConstantBuffer, EShaderStage::Pixel) && Graph.IsOutputResource(SceneDepth) && BaseNode.ResourceAccesses.Size() == 6,
-        "BasePass declares shared mesh resources and the frame light once alongside color and depth");
+    Failures += Expect(Graph.GetResourceNode(SceneColor).InitialState == ERHIResourceState::Undefined &&
+                       Graph.GetResourceNode(SceneDepth).InitialState == ERHIResourceState::Undefined &&
+                       Graph.GetResourceNode(Vertex0).InitialState == ERHIResourceState::VertexBuffer &&
+                       Graph.GetResourceNode(Index0).InitialState == ERHIResourceState::IndexBuffer &&
+                       Graph.GetResourceNode(Sample).InitialState == ERHIResourceState::ShaderResource &&
+                       HasAccess(BaseNode, SceneColor, ERFGAccessType::Write, ERHIResourceState::RenderTarget) &&
+                       HasAccess(BaseNode, SceneDepth, ERFGAccessType::Write, ERHIResourceState::DepthStencilWrite) &&
+                       HasAccess(BaseNode, Vertex0, ERFGAccessType::Read, ERHIResourceState::VertexBuffer) &&
+                       HasAccess(BaseNode, Index0, ERFGAccessType::Read, ERHIResourceState::IndexBuffer) &&
+                       HasAccess(BaseNode, Sample, ERFGAccessType::Read, ERHIResourceState::ShaderResource, EShaderStage::Pixel) &&
+                       HasAccess(BaseNode, ViewUbo, ERFGAccessType::Read, ERHIResourceState::ConstantBuffer, BasePassStages) &&
+                       HasAccess(BaseNode, ShadowDepth, ERFGAccessType::Read, ERHIResourceState::ShaderResource, EShaderStage::Pixel) &&
+                       HasAccess(BaseNode, MatUbo0, ERFGAccessType::Read, ERHIResourceState::ConstantBuffer, EShaderStage::Pixel) &&
+                       HasAccess(BaseNode, MatUbo3, ERFGAccessType::Read, ERHIResourceState::ConstantBuffer, EShaderStage::Pixel) &&
+                       Graph.IsOutputResource(SceneDepth) && BaseNode.ResourceAccesses.Size() == 9,
+                       "BasePass declares Set 0 view/shadow, deduplicated mesh/texture, and material UBO accesses");
 
     FRFGCompiler Compiler;
     const FRFGCompileResult Compiled = Compiler.Compile(Graph, Builder.BuildSignature());
     bool bDependencyAndBarriers = Compiled.Plan && Compiled.Plan->GetPasses().Size() == 2;
     const FRFGCompiledPass* CompiledBase = nullptr;
-    const FRFGCompiledPass* CompiledComposite = nullptr;
+    const FRFGCompiledPass* CompiledPostProcess = nullptr;
     if (bDependencyAndBarriers)
     {
         for (const FRFGCompiledPass& CompiledPass : Compiled.Plan->GetPasses())
@@ -807,23 +938,23 @@ int RunBasePassGraphContractTests()
             {
                 CompiledBase = &CompiledPass;
             }
-            if (CompiledPass.Handle == CompositeHandle)
+            if (CompiledPass.Handle == PostProcessHandle)
             {
-                CompiledComposite = &CompiledPass;
+                CompiledPostProcess = &CompiledPass;
             }
         }
-        bDependencyAndBarriers = CompiledBase != nullptr && CompiledComposite != nullptr;
+        bDependencyAndBarriers = CompiledBase != nullptr && CompiledPostProcess != nullptr;
     }
     bool bIncomingBase = false;
     if (bDependencyAndBarriers)
     {
-        for (const FRFGDependencyEdge& Edge : CompiledComposite->IncomingEdges)
+        for (const FRFGDependencyEdge& Edge : CompiledPostProcess->IncomingEdges)
         {
             bIncomingBase |= Edge.SourcePass == BaseHandle;
         }
-        bDependencyAndBarriers = bIncomingBase && HasTransition(*CompiledBase, SceneColor, ERHIResourceState::Undefined, ERHIResourceState::RenderTarget) && HasTransition(*CompiledBase, SceneDepth, ERHIResourceState::Undefined, ERHIResourceState::DepthStencilWrite) && HasTransition(*CompiledComposite, SceneColor, ERHIResourceState::RenderTarget, ERHIResourceState::ShaderResource);
+        bDependencyAndBarriers = bIncomingBase && HasTransition(*CompiledBase, SceneColor, ERHIResourceState::Undefined, ERHIResourceState::RenderTarget) && HasTransition(*CompiledBase, SceneDepth, ERHIResourceState::Undefined, ERHIResourceState::DepthStencilWrite) && HasTransition(*CompiledPostProcess, SceneColor, ERHIResourceState::RenderTarget, ERHIResourceState::ShaderResource);
     }
-    Failures += Expect(bDependencyAndBarriers, "SceneColor alone carries BasePass to Composite dependency while depth remains a stored output");
+    Failures += Expect(bDependencyAndBarriers, "HDR SceneColor alone carries BasePass to PostProcess dependency while depth remains a stored output");
     return Failures;
 }
 
@@ -842,31 +973,31 @@ int RunRHIIndexedAndPushConstantContractTests()
     FRHIPushConstantRangeDesc Disabled;
     FRHIPushConstantRangeDesc Valid;
     Valid.StageFlags = BasePassStages;
-    Valid.Size = 80;
+    Valid.Size = sizeof(FObjectConstants);
     FRHIPushConstantRangeDesc Misaligned = Valid;
     Misaligned.Size = 78;
     FRHIPushConstantRangeDesc Oversized = Valid;
     Oversized.Size = 132;
     FRHIPushConstantRangeDesc MissingStage = Valid;
     MissingStage.StageFlags = EShaderStage::None;
-    Failures += Expect(Disabled.IsDisabled() && !Disabled.IsValid() && Valid.IsValid() && Valid.AcceptsWrite(BasePassStages, 80) && !Valid.AcceptsWrite(EShaderStage::Vertex, 80) && !Valid.AcceptsWrite(BasePassStages, 64) && !Misaligned.IsValid() && !Oversized.IsValid() && !MissingStage.IsValid(), "RHI push constant contract accepts only staged aligned ranges up to 128 bytes");
+    Failures += Expect(Disabled.IsDisabled() && !Disabled.IsValid() && Valid.IsValid() && Valid.AcceptsWrite(BasePassStages, sizeof(FObjectConstants)) && !Valid.AcceptsWrite(EShaderStage::Vertex, sizeof(FObjectConstants)) && !Valid.AcceptsWrite(BasePassStages, 64) && !Misaligned.IsValid() && !Oversized.IsValid() && !MissingStage.IsValid(), "RHI push constant contract accepts only staged aligned ranges up to 128 bytes");
     Failures += Expect(IsValidIndexFormat(EPixelFormat::R16_UINT) && IsValidIndexFormat(EPixelFormat::R32_UINT) && !IsValidIndexFormat(EPixelFormat::R8_UINT) && !IsValidIndexFormat(EPixelFormat::Unknown), "RHI index contract accepts only R16_UINT and R32_UINT");
 
     FRHIPipelineDesc_Graphics AttachmentPipeline;
     AttachmentPipeline.RenderTargetCount = 1;
-    AttachmentPipeline.RenderTargetFormats[0] = EPixelFormat::B8G8R8A8_SRGB;
-    AttachmentPipeline.DepthStencilFormat = EPixelFormat::D32_FLOAT;
+    AttachmentPipeline.RenderTargetFormats[0] = SceneColorFormat;
+    AttachmentPipeline.DepthStencilFormat = SceneDepthFormat;
     FRHIRenderingAttachmentSignature Signature;
     Signature.RenderTargetCount = 1;
-    Signature.RenderTargetFormats[0] = EPixelFormat::B8G8R8A8_SRGB;
-    Signature.DepthStencilFormat = EPixelFormat::D32_FLOAT;
+    Signature.RenderTargetFormats[0] = SceneColorFormat;
+    Signature.DepthStencilFormat = SceneDepthFormat;
     const bool bCompatible = IsRenderingSignatureCompatible(Signature, AttachmentPipeline);
-    AttachmentPipeline.RenderTargetFormats[0] = EPixelFormat::R8G8B8A8_SRGB;
-    const bool bRejectsColor = !IsRenderingSignatureCompatible(Signature, AttachmentPipeline);
     AttachmentPipeline.RenderTargetFormats[0] = EPixelFormat::B8G8R8A8_SRGB;
+    const bool bRejectsColor = !IsRenderingSignatureCompatible(Signature, AttachmentPipeline);
+    AttachmentPipeline.RenderTargetFormats[0] = SceneColorFormat;
     AttachmentPipeline.DepthStencilFormat = EPixelFormat::Unknown;
     const bool bRejectsDepth = !IsRenderingSignatureCompatible(Signature, AttachmentPipeline);
-    AttachmentPipeline.DepthStencilFormat = EPixelFormat::D32_FLOAT;
+    AttachmentPipeline.DepthStencilFormat = SceneDepthFormat;
     AttachmentPipeline.RenderTargetCount = 0;
     const bool bRejectsCount = !IsRenderingSignatureCompatible(Signature, AttachmentPipeline);
     Signature.Reset();
@@ -878,14 +1009,16 @@ int RunRHIIndexedAndPushConstantContractTests()
 
 int RunBasePassTests()
 {
-    static_assert(sizeof(FBasePassObjectConstants) == 128);
+    static_assert(sizeof(FViewUniforms) == 192);
+    static_assert(sizeof(FMaterialUniforms) == 16);
+    static_assert(sizeof(FObjectConstants) == 112);
     int Failures = 0;
     Failures += RunRHIIndexedAndPushConstantContractTests();
     Failures += RunBasePassPlanValidationTests();
-    Failures += RunBasePassCompositePipelineTests();
+    Failures += RunSceneRenderPipelineTests();
     Failures += RunBasePassRecordTests();
     Failures += RunBasePassGraphContractTests();
-    Failures += RunFrameLightingTests();
+    Failures += RunViewFrameSlotTests();
     return Failures;
 }
 

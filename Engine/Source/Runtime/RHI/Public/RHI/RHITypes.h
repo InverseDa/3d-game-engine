@@ -68,12 +68,12 @@ enum class EShaderStage : uint8
     AllStage = Graphics | Compute,
 };
 
-inline EShaderStage operator|(EShaderStage A, EShaderStage B)
+inline constexpr EShaderStage operator|(EShaderStage A, EShaderStage B) noexcept
 {
     return static_cast<EShaderStage>(static_cast<uint8>(A) | static_cast<uint8>(B));
 }
 
-inline bool EnumHasAnyFlags(EShaderStage Value, EShaderStage Flags)
+inline constexpr bool EnumHasAnyFlags(EShaderStage Value, EShaderStage Flags) noexcept
 {
     return (static_cast<uint8>(Value) & static_cast<uint8>(Flags)) != 0;
 }

@@ -29,6 +29,7 @@ public:
 
 public:
     virtual FRHIQueue* GetGraphicsQueue() const = 0;
+    virtual float GetMaxSamplerAnisotropy() const noexcept { return 1.0f; }
 
 public:
     virtual FRHIBuffer* CreateBuffer(const FRHIBufferDesc& Desc) = 0;

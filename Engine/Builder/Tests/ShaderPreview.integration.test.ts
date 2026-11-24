@@ -5,14 +5,14 @@ import * as Path from "node:path";
 import Test, { type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CaptureShaderInputs, ShaderInputsMatch, WriteShaderSnapshot } from "../Source/Content/VulkanShaderPreviewSources.ts";
-import { BasePassShadowPixelShader, FindVulkanShaderCompiler, FindVulkanShaderTool } from "../Source/Content/VulkanShaders.ts";
+import { BasePassPixelShader, FindVulkanShaderCompiler, FindVulkanShaderTool } from "../Source/Content/VulkanShaders.ts";
 
 const Repository = fileURLToPath(new URL("../../../", import.meta.url));
-const OriginalShaders = Path.join(Repository, "Engine", "Content", "Shaders");
+const OriginalShaders = Path.join(Repository, "Engine", "Shaders");
 const OfflineCompiler = fileURLToPath(new URL("../Source/Content/CompileVulkanShader.ts", import.meta.url));
 const Worker = fileURLToPath(new URL("../Source/Content/PreviewVulkanShader.ts", import.meta.url));
 const SdkMissing = !FindVulkanShaderCompiler() || ["spirv-val", "spirv-cross", "spirv-dis"].some((Tool) => !FindVulkanShaderTool(Tool));
-const EntryFile = BasePassShadowPixelShader.Name + ".lsf";
+const EntryFile = BasePassPixelShader.Source;
 
 function Run(Script: string, Arguments: string[], Env = process.env) {
     const Result = spawnSync(process.execPath, ["--no-warnings", "--experimental-strip-types", Script, ...Arguments], {
@@ -28,13 +28,10 @@ async function Fixture(Context: TestContext) {
     const Root = await Fs.mkdtemp(Path.join(Intermediate, "ShaderPreview-"));
     Context.after(() => Fs.rm(Root, { recursive: true, force: true }));
     const Checkout = Path.join(Root, "Source Checkout");
-    const Sources = Path.join(Checkout, "Engine", "Content", "Shaders");
-    const Indirect = Path.join(Sources, "Includes", "PreviewTint.lsi");
-    await Fs.mkdir(Path.dirname(Indirect), { recursive: true });
-    for (const File of [EntryFile, "BasePassPS.lsf", "BasePassConstants.lsi"]) {
-        await Fs.copyFile(Path.join(OriginalShaders, File), Path.join(Sources, File));
-    }
-    await Fs.appendFile(Path.join(Sources, "BasePassConstants.lsi"), '\n#include "Includes/PreviewTint.lsi"\n');
+    const Sources = Path.join(Checkout, "Engine", "Shaders");
+    const Indirect = Path.join(Sources, "Shading", "PreviewTint.lsi");
+    await Fs.cp(OriginalShaders, Sources, { recursive: true });
+    await Fs.appendFile(Path.join(Sources, "Shading", "Lighting.lsi"), '\n#include "PreviewTint.lsi"\n');
     await Fs.writeFile(Indirect, "#define PREVIEW_TINT float3(0.3, 0.8, 0.4)\n");
     return { Root, Checkout, Sources, Indirect };
 }
@@ -65,9 +62,9 @@ Test("preview captures transitive sources, preserves their relative paths and de
     const Inputs = CaptureShaderInputs(Sources);
     const Snapshot = Path.join(Root, "Snapshot");
     const SourceMap = WriteShaderSnapshot(Snapshot, Inputs);
-    const Copied = Path.join(Snapshot, "Includes", "PreviewTint.lsi");
+    const Copied = Path.join(Snapshot, "Shading", "PreviewTint.lsi");
     Assert.equal(SourceMap.get(Copied), Indirect);
-    Assert.equal(Inputs.length, 4);
+    Assert.equal(Inputs.length, 9);
     Assert.equal(await Fs.readFile(Copied, "utf8"), await Fs.readFile(Indirect, "utf8"));
     Assert.equal(ShaderInputsMatch(Sources, Inputs), true);
 
@@ -82,18 +79,24 @@ Test("preview accepts only validated ABI-compatible candidates and keeps the off
     skip: SdkMissing ? "requires glslangValidator, spirv-val, spirv-cross and spirv-dis from the Vulkan SDK" : false,
 }, async (Context) => {
     const { Root, Checkout, Sources, Indirect } = await Fixture(Context);
-    const Packaged = Path.join(Root, "Packaged", "Shaders", "Vulkan", BasePassShadowPixelShader.Name + ".spv");
+    const Packaged = Path.join(Root, "Packaged", "Shaders", "Vulkan", BasePassPixelShader.Name + ".spv");
     const Offline = Run(OfflineCompiler, [Path.join(OriginalShaders, EntryFile),
-        BasePassShadowPixelShader.Stage, BasePassShadowPixelShader.EntryPoint, Packaged]);
+        BasePassPixelShader.Stage, BasePassPixelShader.EntryPoint, Packaged]);
     Assert.equal(Offline.status, 0, Offline.stdout + Offline.stderr);
     const Baseline = await Fs.readFile(Packaged);
-    const PixelSource = Path.join(Sources, "BasePassPS.lsf");
+    const PixelSource = Path.join(Sources, EntryFile);
+    const MaterialSource = Path.join(Sources, "Contracts", "MaterialBindings.lsi");
+    const ViewSource = Path.join(Sources, "Contracts", "ViewBindings.lsi");
     const Original = await Fs.readFile(PixelSource, "utf8");
+    const OriginalMaterial = await Fs.readFile(MaterialSource, "utf8");
+    const OriginalView = await Fs.readFile(ViewSource, "utf8");
     const Tint = await Fs.readFile(Indirect, "utf8");
     let NextRequest = 0;
 
     interface RequestFixture {
         Edit?: string;
+        MaterialEdit?: string;
+        ViewEdit?: string;
         Include?: string;
         Startup?: Buffer;
         Env?: NodeJS.ProcessEnv;
@@ -101,8 +104,18 @@ Test("preview accepts only validated ABI-compatible candidates and keeps the off
     }
 
     async function Preview(Code: string, Options: RequestFixture = {}) {
-        const { Edit = Original, Include = Tint, Startup = Baseline, Env = process.env, Entry = Worker } = Options;
+        const {
+            Edit = Original,
+            MaterialEdit = OriginalMaterial,
+            ViewEdit = OriginalView,
+            Include = Tint,
+            Startup = Baseline,
+            Env = process.env,
+            Entry = Worker,
+        } = Options;
         await Fs.writeFile(PixelSource, Edit);
+        await Fs.writeFile(MaterialSource, MaterialEdit);
+        await Fs.writeFile(ViewSource, ViewEdit);
         await Fs.writeFile(Indirect, Include);
         const Id = String(++NextRequest);
         const Request = Path.join(Root, "Request " + Id);
@@ -124,41 +137,45 @@ Test("preview accepts only validated ABI-compatible candidates and keeps the off
     }
 
     await Context.test("keeps the startup ABI when the used indirect include changes the final color", async () => {
-        const Tinted = Original.replace("saturate(material * factor)", "saturate(material * factor * PREVIEW_TINT)");
+        const Tinted = Original.replace("return float4(LinearRadiance, 1.0);", "return float4(LinearRadiance * PREVIEW_TINT, 1.0);");
         const { Request } = await Preview("ok", { Edit: Tinted, Include: "#define PREVIEW_TINT float3(0.8, 0.3, 0.4)\n" });
         Assert.notDeepEqual(await Fs.readFile(Path.join(Request, "candidate.spv")), Baseline);
     });
     await Context.test("ignores debug names", async () => {
-        await Preview("ok", { Edit: Original.replaceAll("BaseColorTexture", "PreviewTexture").replaceAll("DirectionAndEnabled", "DirectionFlags") });
+        await Preview("ok", {
+            Edit: Original.replaceAll("BaseColorTexture", "PreviewTexture").replaceAll("LightDirectionAndEnabled", "DirectionFlags"),
+            MaterialEdit: OriginalMaterial.replaceAll("BaseColorTexture", "PreviewTexture"),
+            ViewEdit: OriginalView.replaceAll("LightDirectionAndEnabled", "DirectionFlags"),
+        });
     });
     await Context.test("rejects a changed descriptor binding", async () => {
-        await Preview("abi_incompatible", { Edit: Original.replace("register(t0, space0)", "register(t4, space0)") });
+        await Preview("abi_incompatible", { MaterialEdit: OriginalMaterial.replace("register(t1, space1)", "register(t4, space1)") });
     });
     await Context.test("rejects a changed uniform member layout", async () => {
-        await Preview("abi_incompatible", { Edit: Original.replace("float4 Radiance;", "float3 Radiance;") });
+        await Preview("abi_incompatible", { ViewEdit: OriginalView.replace("float4 LightRadiance;", "float3 LightRadiance;") });
     });
     await Context.test("rejects a changed stage input location", async () => {
         await Preview("abi_incompatible", { Edit: Original.replace("vk::location(3)", "vk::location(4)") });
     });
     await Context.test("rejects changed interpolation decorations", async () => {
         await Preview("abi_incompatible", {
-            Edit: Original.replace("float4 CameraClip : TEXCOORD1", "nointerpolation float4 CameraClip : TEXCOORD1"),
+            Edit: Original.replace("float3 WorldPosition : TEXCOORD1", "nointerpolation float3 WorldPosition : TEXCOORD1"),
         });
     });
     await Context.test("rejects an added built-in output", async () => {
-        const AddedDepth = Original.replace("float4 MainPS(PSInput input) : SV_Target0", "float4 ShadePS(PSInput input)") + [
+        const AddedDepth = Original.replace("float4 MainPS(PSInput Input) : SV_Target0", "float4 ShadePS(PSInput Input)") + [
             "",
             "struct PreviewOutput",
             "{",
             "    float4 Color : SV_Target0;",
             "    float Depth : SV_Depth;",
             "};",
-            "PreviewOutput MainPS(PSInput input)",
+            "PreviewOutput MainPS(PSInput Input)",
             "{",
-            "    PreviewOutput result;",
-            "    result.Color = ShadePS(input);",
-            "    result.Depth = saturate(input.CameraClip.z);",
-            "    return result;",
+            "    PreviewOutput Result;",
+            "    Result.Color = ShadePS(Input);",
+            "    Result.Depth = saturate(Input.WorldPosition.z);",
+            "    return Result;",
             "}",
             "",
         ].join("\n");
