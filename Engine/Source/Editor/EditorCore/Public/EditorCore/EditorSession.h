@@ -5,9 +5,11 @@
 #include "Containers/Array.h"
 #include "Containers/String.h"
 #include "EditorCore/EditorCameraNavigation.h"
+#include "EditorCore/EditorCommandHistory.h"
 #include "EditorCore/EditorContentGeneration.h"
 #include "EditorCore/EditorLogBuffer.h"
 #include "EditorCore/EditorShaderPreviewService.h"
+#include "EditorCore/EditorViewportInteraction.h"
 #include "Memory/SharedPtr.h"
 #include "Memory/UniquePtr.h"
 #include "Renderer/RenderAssetProvider.h"
@@ -93,6 +95,25 @@ public:
     bool UpdateEntityMaterialPBRFactors(FSceneEntityId Id, const FMaterialPBRFactors& Factors, FRenderFrameScheduler* Scheduler = nullptr) noexcept;
     bool ResetEntityMaterialPBRFactors(FSceneEntityId Id, FRenderFrameScheduler* Scheduler = nullptr) noexcept;
 
+    // Undo / Redo command history
+    void RecordTransformChange(FSceneEntityId Id, const FTransform& Before, const FTransform& After, StringView Description = "Transform") noexcept;
+    void RecordDirectionalLightChange(FSceneEntityId Id, const FWorldDirectionalLightComponent& Before, const FWorldDirectionalLightComponent& After) noexcept;
+    void RecordCameraChange(FSceneEntityId Id, const FWorldCameraComponent& Before, const FWorldCameraComponent& After) noexcept;
+    void RecordMaterialPBRChange(FSceneEntityId Id, const FMaterialPBRFactors& Before, const FMaterialPBRFactors& After, StringView Description = "Material PBR") noexcept;
+    bool Undo(FRenderFrameScheduler* Scheduler = nullptr) noexcept;
+    bool Redo(FRenderFrameScheduler* Scheduler = nullptr) noexcept;
+    bool CanUndo() const noexcept { return CommandHistory.CanUndo(); }
+    bool CanRedo() const noexcept { return CommandHistory.CanRedo(); }
+    StringView GetUndoDescription() const noexcept { return CommandHistory.GetUndoDescription(); }
+    StringView GetRedoDescription() const noexcept { return CommandHistory.GetRedoDescription(); }
+    const FEditorCommandHistory& GetCommandHistory() const noexcept { return CommandHistory; }
+
+    // Viewport interaction & focus
+    bool FocusSelectedEntity() noexcept;
+    bool BuildViewportCameraState(uint32 ViewportWidth, uint32 ViewportHeight, FEditorViewportCameraState& OutCamera) const noexcept;
+    FEditorViewportInteraction& GetViewportInteraction() noexcept { return ViewportInteraction; }
+    const FEditorViewportInteraction& GetViewportInteraction() const noexcept { return ViewportInteraction; }
+
     // Read-only queries for views
     FScene* GetScene() noexcept { return Scene.Get(); }
     const FScene* GetScene() const noexcept { return Scene.Get(); }
@@ -134,10 +155,15 @@ private:
     bool ValidateBeforeSave(const FScene& TargetScene, const FAssetRegistry& Registry, String& OutError) const noexcept;
     bool IsLastActiveCamera(FEntity Entity) const noexcept;
     void ReconcileSelection() noexcept;
+    bool CaptureEntitySnapshot(FSceneEntityId Id, FEditorEntitySnapshot& OutSnapshot) const noexcept;
+    bool RestoreEntitySnapshot(const FEditorEntitySnapshot& Snapshot) noexcept;
+    bool DestroyEntityWithoutHistory(FSceneEntityId Id) noexcept;
 
     FEditorLogBuffer LogBuffer;
     FEditorShaderPreviewService ShaderPreview;
     FEditorCameraNavigation CameraNavigation;
+    FEditorViewportInteraction ViewportInteraction;
+    FEditorCommandHistory CommandHistory;
     FWorldRenderer WorldRenderer;
 
     String ExecutableDirectory;

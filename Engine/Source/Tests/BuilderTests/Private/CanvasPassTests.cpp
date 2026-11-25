@@ -1,4 +1,5 @@
 #include "Renderer/CanvasPass.h"
+#include "Renderer/OverlayPass.h"
 
 #include "Compile/RFGCompiledPlan.h"
 #include "Execute/RFGPassContext.h"
@@ -109,7 +110,11 @@ public:
         LastRenderPass = Desc;
     }
     void EndRenderPass() override { ++EndRenderPassCount; }
-    void SetGraphicsPipeline(FRHIPipeline_Graphics* Pipeline) override { BoundPipeline = Pipeline; }
+    void SetGraphicsPipeline(FRHIPipeline_Graphics* Pipeline) override
+    {
+        BoundPipeline = Pipeline;
+        BoundPipelines.PushBack(Pipeline);
+    }
     void SetViewport(const FRHIViewport& Viewport) override { LastViewport = Viewport; }
     void SetScissorRect(const FRHIScissorRect& Scissor) override { Scissors.PushBack(Scissor); }
     void SetVertexBuffer(uint32, FRHIBuffer*, uint64) override { ++VertexBindCount; }
@@ -133,8 +138,12 @@ public:
             std::memcpy(&LastConstants, Data, sizeof(FCanvasConstants));
             ++PushCount;
         }
+        else if (Size == sizeof(FOverlayConstants))
+        {
+            ++OverlayPushCount;
+        }
     }
-    void Draw(uint32, uint32, uint32) override {}
+    void Draw(const uint32 VertexCount, uint32, uint32) override { NonIndexedDraws.PushBack(VertexCount); }
     void DrawIndexed(const uint32 IndexCount, uint32, const uint32 FirstIndex, const int32 VertexOffset, uint32) override
     {
         Draws.PushBack({IndexCount, FirstIndex, VertexOffset});
@@ -152,15 +161,18 @@ public:
     uint32 VertexBindCount = 0;
     uint32 IndexBindCount = 0;
     uint32 PushCount = 0;
+    uint32 OverlayPushCount = 0;
     EShaderStage PushStage = EShaderStage::None;
     EPixelFormat LastIndexFormat = EPixelFormat::Unknown;
     FRHIRenderPassDesc LastRenderPass{};
     FRHIViewport LastViewport{};
     FRHIPipeline_Graphics* BoundPipeline = nullptr;
+    Array<FRHIPipeline_Graphics*> BoundPipelines;
     FCanvasConstants LastConstants{};
     Array<FRHIScissorRect> Scissors;
     Array<FRHIBindGroup*> BoundGroups;
     Array<FRecordedDraw> Draws;
+    Array<uint32> NonIndexedDraws;
 };
 
 bool TestCanvasPassRecordingAndClipping()
@@ -352,11 +364,145 @@ bool TestLiveMaterialPBRUpdate()
     return bPassed;
 }
 
+bool TestOverlayPassAndTopologyDefaults()
+{
+    FRHIPipelineDesc_Graphics DefaultDesc;
+    bool bPassed = ExpectCanvas(DefaultDesc.Topology == EPrimitiveTopology::TriangleList, "FRHIPipelineDesc_Graphics defaults to TriangleList");
+
+    FRHITextureDesc ColorDesc;
+    ColorDesc.Width = 640;
+    ColorDesc.Height = 360;
+    ColorDesc.Format = ViewportColorFormat;
+    ColorDesc.bIsRenderTarget = true;
+    ColorDesc.bIsShaderResource = true;
+    FCanvasTestTexture ColorTex(ColorDesc);
+    FRHITextureViewDesc ColorViewDesc;
+    ColorViewDesc.Texture = &ColorTex;
+    ColorViewDesc.Format = ViewportColorFormat;
+    FCanvasTestTextureView ColorView(ColorViewDesc);
+
+    FRHITextureDesc DepthDesc;
+    DepthDesc.Width = 640;
+    DepthDesc.Height = 360;
+    DepthDesc.Format = SceneDepthFormat;
+    DepthDesc.bIsDepthStencil = true;
+    FCanvasTestTexture DepthTex(DepthDesc);
+    FRHITextureViewDesc DepthViewDesc;
+    DepthViewDesc.Texture = &DepthTex;
+    DepthViewDesc.Format = SceneDepthFormat;
+    FCanvasTestTextureView DepthView(DepthViewDesc);
+
+    auto MakeOverlayPipe = [](EPrimitiveTopology Topology, bool bDepthTest) {
+        FRHIPipelineDesc_Graphics Desc;
+        Desc.Topology = Topology;
+        Desc.RenderTargetCount = 1;
+        Desc.RenderTargetFormats[0] = ViewportColorFormat;
+        Desc.DepthStencilFormat = SceneDepthFormat;
+        Desc.DepthStencilState.bDepthTestEnable = bDepthTest;
+        Desc.DepthStencilState.bDepthWriteEnable = false;
+        Desc.BlendState.bEnable = true;
+        Desc.PushConstants.StageFlags = EShaderStage::Vertex;
+        Desc.PushConstants.Size = sizeof(FOverlayConstants);
+        return FCanvasTestPipeline(Desc);
+    };
+    FCanvasTestPipeline DepthLinePipe = MakeOverlayPipe(EPrimitiveTopology::LineList, true);
+    FCanvasTestPipeline DepthTriPipe = MakeOverlayPipe(EPrimitiveTopology::TriangleList, true);
+    FCanvasTestPipeline TopLinePipe = MakeOverlayPipe(EPrimitiveTopology::LineList, false);
+    FCanvasTestPipeline TopTriPipe = MakeOverlayPipe(EPrimitiveTopology::TriangleList, false);
+
+    FRHIBufferDesc VbDesc;
+    VbDesc.Size = sizeof(FOverlayVertex) * 16;
+    FCanvasTestBuffer Vb(VbDesc);
+
+    auto RunOverlayRFG = [&ColorTex](FOverlayPass& Pass, FCanvasRecordingCommandList& CmdList) {
+        FRFGPassRegistry PassRegistry;
+        FRFGRuntime Runtime;
+        FRFGInstance Graph;
+        Runtime.Initialize(&PassRegistry);
+        Graph.Initialize(&Runtime);
+
+        FRFGBuilder Builder = Graph.CreateBuilder();
+        FRenderGraphBuilderBridge Bridge(Builder);
+        const FRFGPassHandle Handle = Builder.AddPass(Pass.GetPassName(), Pass.GetPassName(), {}, ERFGPassFlags::None, Pass.GetQueueType());
+        FRenderPassSetupContext SetupCtx{};
+        SetupCtx.PassHandle = Handle;
+        SetupCtx.GraphBridge = &Bridge;
+        Pass.Setup(SetupCtx);
+        const FRFGResourceHandle OutHandle = Bridge.ImportTexture("ViewportColor", &ColorTex, ERHIResourceState::Undefined);
+        Bridge.MarkOutput(OutHandle);
+        Builder.SetPassCallback(Handle, [&Pass](FRFGPassContext& Context) {
+            FRenderPassRecordContext RecCtx{};
+            RecCtx.PassContext = &Context;
+            Pass.Record(RecCtx);
+        });
+
+        const FRFGGraphSignature Signature = Builder.BuildSignature();
+        const FRFGCompileResult Compiled = Graph.Compile(Builder.GetRecordedGraph(), Signature);
+        FRFGExecutionContext ExecCtx;
+        ExecCtx.CommandList = &CmdList;
+        FRFGExecuteOptions Options;
+        Options.bSubmitImmediately = false;
+        Options.bWaitForCompletion = false;
+        const ERHIQueueSubmitResult Result = Graph.Execute(Compiled, Builder.GetRecordedGraph(), ExecCtx, Options);
+        Graph.Shutdown();
+        Runtime.Shutdown();
+        return Result == ERHIQueueSubmitResult::Success;
+    };
+
+    // 1. Empty overlay skips render pass cleanly
+    FOverlayPassResources EmptyRes;
+    EmptyRes.ColorTexture = &ColorTex;
+    EmptyRes.ColorView = &ColorView;
+    EmptyRes.DepthTexture = &DepthTex;
+    EmptyRes.DepthView = &DepthView;
+    bPassed &= ExpectCanvas(FOverlayPass::IsConfigurationValid(EmptyRes), "empty overlay resources are valid");
+    {
+        FOverlayPass Pass(EmptyRes);
+        FCanvasRecordingCommandList CmdList;
+        bPassed &= ExpectCanvas(RunOverlayRFG(Pass, CmdList) && CmdList.RenderPassCount == 0 && CmdList.NonIndexedDraws.IsEmpty(),
+                                "empty overlay emits zero render passes and zero draws");
+    }
+
+    // 2. Populated 2-layer overlay records LoadOp::Load + Depth + Top line & triangle draws
+    FOverlayPassResources PopRes = EmptyRes;
+    PopRes.DepthLinePipeline = &DepthLinePipe;
+    PopRes.DepthTrianglePipeline = &DepthTriPipe;
+    PopRes.TopLinePipeline = &TopLinePipe;
+    PopRes.TopTrianglePipeline = &TopTriPipe;
+    PopRes.VertexBuffer = &Vb;
+    PopRes.DepthLineVertexOffset = 0;
+    PopRes.DepthLineVertexCount = 4;
+    PopRes.TopLineVertexOffset = 4;
+    PopRes.TopLineVertexCount = 2;
+    PopRes.TopTriangleVertexOffset = 6;
+    PopRes.TopTriangleVertexCount = 3;
+    bPassed &= ExpectCanvas(FOverlayPass::IsConfigurationValid(PopRes), "populated overlay resources are valid");
+    {
+        FOverlayPass Pass(PopRes);
+        FCanvasRecordingCommandList CmdList;
+        const bool bRan = RunOverlayRFG(Pass, CmdList);
+        bPassed &= ExpectCanvas(bRan && CmdList.RenderPassCount == 1 && CmdList.EndRenderPassCount == 1 &&
+                                    CmdList.LastRenderPass.ColorAttachments[0].LoadOp == EAttachmentLoadOp::Load &&
+                                    CmdList.LastRenderPass.bHasDepthStencil &&
+                                    CmdList.LastRenderPass.DepthStencilAttachment.LoadOp == EAttachmentLoadOp::Load &&
+                                    CmdList.NonIndexedDraws.Size() == 3 &&
+                                    CmdList.NonIndexedDraws[0] == 4 && CmdList.NonIndexedDraws[1] == 2 && CmdList.NonIndexedDraws[2] == 3 &&
+                                    CmdList.OverlayPushCount == 3,
+                                "overlay pass preserves ViewportColor/SceneDepth and draws depth + top layers");
+    }
+
+    // 3. Wrong topology rejected
+    FOverlayPassResources BadRes = PopRes;
+    BadRes.DepthLinePipeline = &DepthTriPipe;
+    bPassed &= ExpectCanvas(!FOverlayPass::IsConfigurationValid(BadRes), "overlay pass rejects TriangleList pipeline for DepthLines");
+    return bPassed;
+}
+
 } // namespace
 
 bool RunCanvasPassTests()
 {
-    return TestCanvasPassRecordingAndClipping() && TestLiveMaterialPBRUpdate();
+    return TestCanvasPassRecordingAndClipping() && TestLiveMaterialPBRUpdate() && TestOverlayPassAndTopologyDefaults();
 }
 
 } // namespace LE

@@ -288,7 +288,9 @@ bool FEditorShaderBundle::Load(const StringView ExecutableDirectory) noexcept
         !LoadShaderFile(ShaderDirectory.View(), "PostProcessPS.spv", SpirvFragmentModel, FragmentEntryPoint, Candidate.PostProcessPixel) ||
         !LoadShaderFile(ShaderDirectory.View(), "ShadowDepthVS.spv", SpirvVertexModel, VertexEntryPoint, Candidate.ShadowDepthVertex) ||
         !LoadShaderFile(ShaderDirectory.View(), "CanvasVS.spv", SpirvVertexModel, VertexEntryPoint, Candidate.CanvasVertex) ||
-        !LoadShaderFile(ShaderDirectory.View(), "CanvasPS.spv", SpirvFragmentModel, FragmentEntryPoint, Candidate.CanvasPixel))
+        !LoadShaderFile(ShaderDirectory.View(), "CanvasPS.spv", SpirvFragmentModel, FragmentEntryPoint, Candidate.CanvasPixel) ||
+        !LoadShaderFile(ShaderDirectory.View(), "OverlayVS.spv", SpirvVertexModel, VertexEntryPoint, Candidate.OverlayVertex) ||
+        !LoadShaderFile(ShaderDirectory.View(), "OverlayPS.spv", SpirvFragmentModel, FragmentEntryPoint, Candidate.OverlayPixel))
     {
         return false;
     }
@@ -306,6 +308,8 @@ FSceneRenderShaders FEditorShaderBundle::GetShaders() const noexcept
         DescribeShader(ShadowDepthVertex, VertexEntryPoint),
         DescribeShader(CanvasVertex, VertexEntryPoint),
         DescribeShader(CanvasPixel, FragmentEntryPoint),
+        DescribeShader(OverlayVertex, VertexEntryPoint),
+        DescribeShader(OverlayPixel, FragmentEntryPoint),
     };
 }
 

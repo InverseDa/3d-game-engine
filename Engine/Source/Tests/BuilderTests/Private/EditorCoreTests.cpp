@@ -1,10 +1,13 @@
 #include "EditorCore/EditorContentGeneration.h"
 #include "EditorCore/EditorLogBuffer.h"
 #include "EditorCore/EditorSession.h"
+#include "EditorCore/EditorViewportInteraction.h"
 #include "FileSystem/FileSystem.h"
 #include "Logger/Log.h"
+#include "Renderer/RenderAssets.h"
 #include "Scene/Scene.h"
 
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 
@@ -173,6 +176,235 @@ bool TestContentGenerationResolution()
     return bOk;
 }
 
+bool TestViewportPickingGizmoAndFocus()
+{
+    bool bOk = true;
+
+    UniquePtr<FScene> Scene;
+    bOk &= ExpectCore(FScene::Create(Scene), "Create scene for picking/gizmo tests");
+
+    FAssetRegistry Registry;
+    FMeshAsset BoxMesh;
+    BoxMesh.LocalBounds = FRenderBounds(Math::Vector3f(-0.5f, -0.5f, -0.5f), Math::Vector3f(0.5f, 0.5f, 0.5f));
+    FAssetId BoxAssetId;
+    bOk &= ExpectCore(FAssetId::TryGenerate(BoxAssetId), "Generate mesh asset UUID");
+    TAssetRegistration<FMeshAsset> Reg;
+    Reg.Id = BoxAssetId;
+    Reg.SoftPath = "Game/TestBox";
+    Reg.DisplayName = "TestBox";
+    Reg.ProviderName = "EditorCoreTests";
+    Reg.Object = &BoxMesh;
+    Reg.Ownership = EAssetOwnership::Borrowed;
+    FMeshAssetHandle BoxHandle;
+    bOk &= ExpectCore(Registry.Register(Reg, BoxHandle) == EAssetRegisterResult::Success, "Register test mesh asset");
+
+    // Camera at (0, 0, 5) looking down -Z
+    FSceneEntityId CamId, ParentId, ChildId, LightId;
+    bOk &= ExpectCore(FSceneEntityId::TryGenerate(CamId) && FSceneEntityId::TryGenerate(ParentId) &&
+                      FSceneEntityId::TryGenerate(ChildId) && FSceneEntityId::TryGenerate(LightId),
+                      "Generate entity UUIDs");
+
+    FEntity CamE, ParentE, ChildE, LightE;
+    bOk &= ExpectCore(Scene->TryCreateEntity(CamId, CamE), "Create camera");
+    FTransform CamT;
+    CamT.Translation = Math::Vector3f(0.0f, 0.0f, 5.0f);
+    bOk &= ExpectCore(Scene->GetWorld().TryAddTransform(CamE, CamT) == EComponentMutationResult::Added, "Add camera transform");
+    FWorldCameraComponent CamComp;
+    CamComp.bActive = true;
+    bOk &= ExpectCore(Scene->GetWorld().TryAddComponent(*Scene->GetWorld().GetCameraComponents(), CamE, CamComp) == EComponentMutationResult::Added, "Add camera component");
+
+    // Parent rotated 90 deg around Y at (0, 0, 0), Child at local (0, 0, 0) with box mesh
+    bOk &= ExpectCore(Scene->TryCreateEntity(ParentId, ParentE), "Create parent");
+    FTransform ParentT;
+    ParentT.Rotation = Math::Quaternionf::FromAxisAngle(Math::Vector3f(0.0f, 1.0f, 0.0f), 1.57079632679f);
+    bOk &= ExpectCore(Scene->GetWorld().TryAddTransform(ParentE, ParentT) == EComponentMutationResult::Added, "Add parent transform");
+
+    bOk &= ExpectCore(Scene->TryCreateEntity(ChildId, ChildE), "Create child box");
+    bOk &= ExpectCore(Scene->GetWorld().TryAddTransform(ChildE, FTransform{}) == EComponentMutationResult::Added, "Add child transform");
+    bOk &= ExpectCore(Scene->GetWorld().SetTransformParent(ChildE, ParentE) == ETransformParentResult::Reparented, "Parent child under rotated parent");
+    FWorldMeshComponent MeshComp;
+    MeshComp.Mesh = BoxHandle;
+    bOk &= ExpectCore(Scene->GetWorld().TryAddComponent(*Scene->GetWorld().GetMeshComponents(), ChildE, MeshComp) == EComponentMutationResult::Added, "Add box mesh component");
+
+    // Light off to the right at (3, 0, 0)
+    bOk &= ExpectCore(Scene->TryCreateEntity(LightId, LightE), "Create light");
+    FTransform LightT;
+    LightT.Translation = Math::Vector3f(3.0f, 0.0f, 0.0f);
+    bOk &= ExpectCore(Scene->GetWorld().TryAddTransform(LightE, LightT) == EComponentMutationResult::Added, "Add light transform");
+    FWorldDirectionalLightComponent LightComp;
+    bOk &= ExpectCore(Scene->GetWorld().TryAddComponent(*Scene->GetWorld().GetDirectionalLightComponents(), LightE, LightComp) == EComponentMutationResult::Added, "Add light component");
+
+    FEditorSession Session;
+    bOk &= ExpectCore(Session.MountHeadlessScene(std::move(Scene)), "Mount scene");
+    Session.GetCameraNavigation().Start(CamT.ToMatrix());
+
+    FEditorViewportCameraState CamState;
+    bOk &= ExpectCore(Session.BuildViewportCameraState(1280, 720, CamState), "Build viewport camera state");
+
+    // 1. Projection <-> Ray unprojection roundtrip consistency
+    const Math::Vector3f TargetPt(0.4f, -0.3f, 0.0f);
+    Math::Vector2f ProjPx;
+    FEditorRay Ray;
+    bOk &= ExpectCore(FEditorViewportInteraction::TryProjectWorldPoint(CamState, TargetPt, ProjPx), "Project world point");
+    bOk &= ExpectCore(FEditorViewportInteraction::TryBuildViewportRay(CamState, ProjPx[0], ProjPx[1], Ray), "Build ray from projected pixel");
+    const float T = (TargetPt[2] - Ray.Origin[2]) / Ray.Direction[2];
+    const Math::Vector3f Reconstructed = Ray.Origin + Ray.Direction * T;
+    bOk &= ExpectCore((Reconstructed - TargetPt).Length() < 1e-4f, "Ray unprojection matches projection within 1e-4");
+
+    // 2. Picking center hits Child box; picking far corner misses
+    FSceneEntityId Picked;
+    bOk &= ExpectCore(FEditorViewportInteraction::TryPickEntity(*Session.GetScene(), &Registry, CamState, 640.0f, 360.0f, Picked) && Picked == ChildId,
+                      "Picking viewport center selects box entity");
+    bOk &= ExpectCore(!FEditorViewportInteraction::TryPickEntity(*Session.GetScene(), &Registry, CamState, 20.0f, 20.0f, Picked),
+                      "Picking empty corner returns false");
+
+    // 3. Gizmo World-space +X drag on child under 90-deg Y-rotated parent converts world +X into parent-local +Z!
+    FEditorViewportInteraction& Interaction = Session.GetViewportInteraction();
+    Interaction.SetMode(EEditorGizmoMode::Translate);
+    Interaction.SetSpace(EEditorGizmoSpace::World);
+    Math::Vector2f AxisMidPx, AxisDragPx;
+    bOk &= ExpectCore(FEditorViewportInteraction::TryProjectWorldPoint(CamState, Math::Vector3f(0.35f, 0.0f, 0.0f), AxisMidPx), "Project X axis handle");
+    bOk &= ExpectCore(FEditorViewportInteraction::TryProjectWorldPoint(CamState, Math::Vector3f(1.35f, 0.0f, 0.0f), AxisDragPx), "Project X drag target");
+    bOk &= ExpectCore(Interaction.BeginDrag(*Session.GetScene(), ChildId, CamState, AxisMidPx[0], AxisMidPx[1]), "Begin Translate X drag");
+    bOk &= ExpectCore(Interaction.GetActiveAxis() == EEditorGizmoAxis::X, "Active axis is X");
+    FTransform DraggedLocal;
+    bOk &= ExpectCore(Interaction.UpdateDrag(*Session.GetScene(), ChildId, CamState, AxisDragPx[0], AxisDragPx[1], DraggedLocal), "Update Translate X drag");
+    bOk &= ExpectCore(Session.SetEntityTransform(ChildId, DraggedLocal), "Apply dragged child transform");
+    Math::Matrix4f ChildWorldMat;
+    bOk &= ExpectCore(Session.GetScene()->GetWorld().TryGetWorldMatrix(ChildE, ChildWorldMat), "Query updated child world matrix");
+    bOk &= ExpectCore(std::fabs(ChildWorldMat(0, 3) - 1.0f) < 0.05f && std::fabs(ChildWorldMat(2, 3)) < 0.05f,
+                      "World-space +X drag moved rotated child by +1.0 along world X");
+
+    FSceneEntityId EndedId;
+    FTransform BeforeT, AfterT;
+    bOk &= ExpectCore(Interaction.EndDrag(EndedId, BeforeT, AfterT) && EndedId == ChildId, "EndDrag reports changed transform");
+
+    // 3b. Gizmo Rotate around Z ring changes orientation
+    Interaction.SetMode(EEditorGizmoMode::Rotate);
+    Interaction.SetSpace(EEditorGizmoSpace::World);
+    const Math::Vector3f ChildCenter(ChildWorldMat(0, 3), ChildWorldMat(1, 3), ChildWorldMat(2, 3));
+    const float GizmoDist = (Math::Vector3f(0.0f, 0.0f, 5.0f) - ChildCenter).Length();
+    const float RingRadius = Math::Clamp(GizmoDist * 0.14f, 0.08f, 100.0f) * 0.9f;
+    Math::Vector2f RingStartPx, RingEndPx;
+    const float Diag = RingRadius * 0.70710678f;
+    bOk &= ExpectCore(FEditorViewportInteraction::TryProjectWorldPoint(CamState, ChildCenter + Math::Vector3f(Diag, Diag, 0.0f), RingStartPx), "Project Z rotate ring start");
+    bOk &= ExpectCore(FEditorViewportInteraction::TryProjectWorldPoint(CamState, ChildCenter + Math::Vector3f(-Diag, Diag, 0.0f), RingEndPx), "Project Z rotate ring end");
+    bOk &= ExpectCore(Interaction.BeginDrag(*Session.GetScene(), ChildId, CamState, RingStartPx[0], RingStartPx[1]), "Begin Rotate drag");
+    FTransform RotatedLocal;
+    if (ExpectCore(Interaction.UpdateDrag(*Session.GetScene(), ChildId, CamState, RingEndPx[0], RingEndPx[1], RotatedLocal), "Update Rotate drag"))
+    {
+        bOk &= ExpectCore(Session.SetEntityTransform(ChildId, RotatedLocal), "Apply rotated child transform");
+    }
+    else
+    {
+        bOk = false;
+    }
+    bOk &= ExpectCore(Interaction.EndDrag(EndedId, BeforeT, AfterT) && EndedId == ChildId, "EndDrag reports changed rotation");
+
+    // 3c. Gizmo Scale along center uniform handle scales entity
+    Interaction.SetMode(EEditorGizmoMode::Scale);
+    Math::Vector2f CenterPx;
+    bOk &= ExpectCore(FEditorViewportInteraction::TryProjectWorldPoint(CamState, ChildCenter, CenterPx), "Project scale center handle");
+    bOk &= ExpectCore(Interaction.BeginDrag(*Session.GetScene(), ChildId, CamState, CenterPx[0], CenterPx[1]), "Begin Scale drag");
+    bOk &= ExpectCore(Interaction.GetActiveAxis() == EEditorGizmoAxis::Uniform, "Active scale axis is Uniform");
+    FTransform ScaledLocal;
+    bOk &= ExpectCore(Interaction.UpdateDrag(*Session.GetScene(), ChildId, CamState, CenterPx[0] + 60.0f, CenterPx[1], ScaledLocal), "Update Scale drag");
+    bOk &= ExpectCore(ScaledLocal.Scale[0] > 1.2f && ScaledLocal.Scale[1] > 1.2f && ScaledLocal.Scale[2] > 1.2f, "Uniform scale drag grows scale");
+    bOk &= ExpectCore(Session.SetEntityTransform(ChildId, ScaledLocal), "Apply scaled child transform");
+    bOk &= ExpectCore(Interaction.EndDrag(EndedId, BeforeT, AfterT) && EndedId == ChildId, "EndDrag reports changed scale");
+    Interaction.SetMode(EEditorGizmoMode::Translate);
+
+    // 4. Overlay draw list generates grid + selection bounds + gizmo geometry
+    FOverlayDrawList Overlay;
+    Interaction.BuildOverlayDrawList(*Session.GetScene(), &Registry, ChildId, CamState, Overlay);
+    bOk &= ExpectCore(!Overlay.DepthLines.IsEmpty() && !Overlay.TopLines.IsEmpty() && !Overlay.TopTriangles.IsEmpty(),
+                      "Overlay draw list populates depth lines (grid+bounds) and top gizmo lines/triangles");
+
+    // 5. Camera speed clamping & FocusSelectedEntity
+    Session.GetCameraNavigation().AdjustMoveSpeedByWheel(100.0f);
+    bOk &= ExpectCore(Session.GetCameraNavigation().GetMoveSpeed() <= FEditorCameraNavigation::MaxMoveSpeed + 1e-4f, "Wheel speed clamped to max");
+    Session.GetCameraNavigation().AdjustMoveSpeedByWheel(-100.0f);
+    bOk &= ExpectCore(Session.GetCameraNavigation().GetMoveSpeed() >= FEditorCameraNavigation::MinMoveSpeed - 1e-4f, "Wheel speed clamped to min");
+    Session.SelectEntity(LightId);
+    bOk &= ExpectCore(Session.FocusSelectedEntity(), "FocusSelectedEntity succeeds");
+    const Math::Matrix4f& FocusedCam = Session.GetCameraNavigation().GetCameraToWorld();
+    const Math::Vector3f FocusedPos(FocusedCam(0, 3), FocusedCam(1, 3), FocusedCam(2, 3));
+    const Math::Vector3f FocusedFwd(-FocusedCam(0, 2), -FocusedCam(1, 2), -FocusedCam(2, 2));
+    const Math::Vector3f ToLight = (Math::Vector3f(3.0f, 0.0f, 0.0f) - FocusedPos).Normalized();
+    bOk &= ExpectCore(Math::Vector3f::Dot(FocusedFwd, ToLight) > 0.999f, "Focused camera looks directly at selected entity");
+
+    return bOk;
+}
+
+bool TestUndoRedoCommandHistory()
+{
+    bool bOk = true;
+
+    UniquePtr<FScene> Scene;
+    bOk &= ExpectCore(FScene::Create(Scene), "Create scene for undo/redo tests");
+
+    FSceneEntityId CamId;
+    bOk &= ExpectCore(FSceneEntityId::TryGenerate(CamId), "Generate camera UUID");
+    FEntity CamE;
+    bOk &= ExpectCore(Scene->TryCreateEntity(CamId, CamE), "Create camera");
+    bOk &= ExpectCore(Scene->GetWorld().TryAddTransform(CamE, FTransform{}) == EComponentMutationResult::Added, "Add camera transform");
+    FWorldCameraComponent CamComp;
+    CamComp.bActive = true;
+    bOk &= ExpectCore(Scene->GetWorld().TryAddComponent(*Scene->GetWorld().GetCameraComponents(), CamE, CamComp) == EComponentMutationResult::Added, "Add camera comp");
+
+    FEditorSession Session;
+    bOk &= ExpectCore(Session.MountHeadlessScene(std::move(Scene)), "Mount scene");
+    bOk &= ExpectCore(!Session.CanUndo() && !Session.CanRedo(), "Fresh session has empty undo/redo history");
+
+    // 1. Create entity -> Undo removes it -> Redo restores same UUID
+    FSceneEntityId NewId;
+    bOk &= ExpectCore(Session.CreateEmptyEntity(&NewId), "Create entity pushes command");
+    bOk &= ExpectCore(Session.CanUndo() && !Session.CanRedo(), "CanUndo after create");
+
+    // 2. Coalesced transform edit
+    FTransform T0;
+    FTransform T1;
+    T1.Translation = Math::Vector3f(4.0f, 2.0f, -1.0f);
+    bOk &= ExpectCore(Session.SetEntityTransform(NewId, T1), "Set transform");
+    Session.RecordTransformChange(NewId, T0, T1, "Translate Entity");
+    bOk &= ExpectCore(Session.GetCommandHistory().GetUndoCount() == 2, "2 undo entries (create + transform)");
+
+    // 3. Delete entity -> Undo restores exact UUID + transform!
+    bOk &= ExpectCore(Session.DeleteEntity(NewId), "Delete entity pushes command");
+    FEntity Found;
+    bOk &= ExpectCore(!Session.GetScene()->TryFindEntity(NewId, Found), "Deleted entity absent");
+    bOk &= ExpectCore(Session.Undo(), "Undo delete restores entity");
+    bOk &= ExpectCore(Session.GetScene()->TryFindEntity(NewId, Found), "Restored entity keeps original UUID");
+    FTransform RestoredT;
+    bOk &= ExpectCore(Session.GetScene()->GetWorld().TryGetLocalTransform(Found, RestoredT) && RestoredT.Translation == T1.Translation,
+                      "Restored entity preserves transform");
+
+    // 4. Undo transform -> reverts to T0; Redo -> back to T1
+    bOk &= ExpectCore(Session.Undo(), "Undo transform");
+    bOk &= ExpectCore(Session.GetScene()->GetWorld().TryGetLocalTransform(Found, RestoredT) && RestoredT.Translation == T0.Translation,
+                      "Undo transform reverts to T0");
+    bOk &= ExpectCore(Session.CanRedo(), "CanRedo after undo");
+
+    // 5. New edit truncates Redo branch
+    FTransform T2;
+    T2.Translation = Math::Vector3f(-2.0f, 0.0f, 0.0f);
+    bOk &= ExpectCore(Session.SetEntityTransform(NewId, T2), "Apply new transform");
+    Session.RecordTransformChange(NewId, T0, T2, "Translate Entity 2");
+    bOk &= ExpectCore(!Session.CanRedo(), "New edit truncates redo branch");
+
+    // 6. Undo twice removes created entity completely; Redo restores it
+    bOk &= ExpectCore(Session.Undo() && Session.Undo(), "Undo transform2 + create");
+    bOk &= ExpectCore(!Session.GetScene()->TryFindEntity(NewId, Found), "Undo create destroys entity");
+    bOk &= ExpectCore(Session.Redo() && Session.GetScene()->TryFindEntity(NewId, Found), "Redo create restores original UUID");
+
+    // 7. Remounting clears command history
+    UniquePtr<FScene> Scene2;
+    bOk &= ExpectCore(FScene::Create(Scene2) && Session.MountHeadlessScene(std::move(Scene2)), "Mount second scene");
+    bOk &= ExpectCore(!Session.CanUndo() && !Session.CanRedo(), "Mount clears command history");
+
+    return bOk;
+}
+
 } // namespace
 
 bool RunEditorCoreTests()
@@ -181,6 +413,8 @@ bool RunEditorCoreTests()
     bOk &= TestLogBufferCaptureAndBound();
     bOk &= TestSessionEntityEditingAndSafeSave();
     bOk &= TestContentGenerationResolution();
+    bOk &= TestViewportPickingGizmoAndFocus();
+    bOk &= TestUndoRedoCommandHistory();
     return bOk;
 }
 

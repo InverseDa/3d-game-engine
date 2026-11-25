@@ -1,0 +1,27 @@
+#include "../Common/Math.lsi"
+#include "../Contracts/OverlayBindings.lsi"
+
+struct VSInput
+{
+    [[vk::location(0)]] float3 Position : POSITION;
+    [[vk::location(1)]] float4 Color : COLOR0;
+};
+
+struct VSOutput
+{
+    float4 Position : SV_Position;
+    [[vk::location(0)]] float4 Color : COLOR0;
+};
+
+VSOutput MainVS(VSInput Input)
+{
+    VSOutput Output;
+    Output.Position = TransformRowMajor4(
+        OverlayConstants.ViewProjectionRow0,
+        OverlayConstants.ViewProjectionRow1,
+        OverlayConstants.ViewProjectionRow2,
+        OverlayConstants.ViewProjectionRow3,
+        float4(Input.Position, 1.0));
+    Output.Color = Input.Color;
+    return Output;
+}

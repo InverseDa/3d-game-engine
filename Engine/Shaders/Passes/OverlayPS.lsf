@@ -1,0 +1,12 @@
+#include "../Common/ColorSpace.lsi"
+
+struct PSInput
+{
+    [[vk::location(0)]] float4 Color : COLOR0;
+};
+
+float4 MainPS(PSInput Input) : SV_Target0
+{
+    const float3 LinearRGB = SRGBToLinear(Input.Color.rgb);
+    return float4(LinearRGB, Input.Color.a);
+}

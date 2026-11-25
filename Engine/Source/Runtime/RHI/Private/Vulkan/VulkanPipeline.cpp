@@ -128,6 +128,18 @@ static VkPolygonMode ToVkPolygonMode(EFillMode Mode)
     return Mode == EFillMode::Wireframe ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
 }
 
+static VkPrimitiveTopology ToVkPrimitiveTopology(EPrimitiveTopology Topology)
+{
+    switch (Topology)
+    {
+    case EPrimitiveTopology::LineList:
+        return VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
+    case EPrimitiveTopology::TriangleList:
+    default:
+        return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    }
+}
+
 static VkBlendFactor ToVkBlendFactor(EBlendFactor Factor)
 {
     switch (Factor)
@@ -346,7 +358,7 @@ FVulkanRHIPipeline_Graphics::FVulkanRHIPipeline_Graphics(FVulkanRHIDevice* InDev
     VkPipelineInputAssemblyStateCreateInfo InputAssembly{};
     {
         InputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-        InputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        InputAssembly.topology = ToVkPrimitiveTopology(this->Desc.Topology);
     }
 
     VkPipelineViewportStateCreateInfo ViewportState{};

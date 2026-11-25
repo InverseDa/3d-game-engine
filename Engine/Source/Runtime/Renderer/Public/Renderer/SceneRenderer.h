@@ -10,6 +10,7 @@ namespace LE
 class FRenderAssetProvider;
 class FRenderScene;
 struct FCanvasDrawList;
+struct FOverlayDrawList;
 class FRHITextureView;
 
 struct FSceneShaderBytecode
@@ -27,6 +28,8 @@ struct FSceneRenderShaders
     FSceneShaderBytecode ShadowDepthVertex;
     FSceneShaderBytecode CanvasVertex;
     FSceneShaderBytecode CanvasPixel;
+    FSceneShaderBytecode OverlayVertex;
+    FSceneShaderBytecode OverlayPixel;
 };
 
 struct FSceneRenderTargetDesc
@@ -73,7 +76,8 @@ public:
     // The renderer copies the bytecode and preserves the pipeline on failure.
     EBasePassPixelShaderInstallResult InstallBasePassPixelShader(FRenderFrameScheduler& Scheduler, const FSceneShaderBytecode& Bytecode);
     ERenderFrameRecordResult RecordFrame(FRenderFrameScope& Frame, FRHISwapchain& Swapchain, const FRenderScene& Scene);
-    ERenderFrameRecordResult RecordFrameWithCanvas(FRenderFrameScope& Frame, FRHISwapchain& Swapchain, const FRenderScene& Scene, const FCanvasDrawList& Canvas);
+    ERenderFrameRecordResult RecordFrameWithCanvas(FRenderFrameScope& Frame, FRHISwapchain& Swapchain, const FRenderScene& Scene,
+                                                   const FCanvasDrawList& Canvas, const FOverlayDrawList* Overlay = nullptr);
 
     // Drain submitted frames and release all asset providers before shutdown.
     void Shutdown() noexcept;

@@ -13,9 +13,69 @@ namespace LE
 class FEditorCameraNavigation
 {
 public:
+    static constexpr float MinMoveSpeed = 0.25f;
+    static constexpr float MaxMoveSpeed = 50.0f;
+
     void Start(const Math::Matrix4f& AuthoredCameraToWorld) noexcept { CameraToWorld = AuthoredCameraToWorld; }
 
     const Math::Matrix4f& GetCameraToWorld() const noexcept { return CameraToWorld; }
+
+    float GetMoveSpeed() const noexcept { return MoveSpeed; }
+
+    void SetMoveSpeed(const float Speed) noexcept
+    {
+        if (Math::IsFinite(Speed))
+        {
+            MoveSpeed = Math::Clamp(Speed, MinMoveSpeed, MaxMoveSpeed);
+        }
+    }
+
+    void AdjustMoveSpeedByWheel(const float WheelDeltaY) noexcept
+    {
+        if (!Math::IsFinite(WheelDeltaY) || WheelDeltaY == 0.0f)
+        {
+            return;
+        }
+        const float Factor = std::pow(1.15f, Math::Clamp(WheelDeltaY, -10.0f, 10.0f));
+        SetMoveSpeed(MoveSpeed * Factor);
+    }
+
+    // Repositions the editor camera to frame TargetCenter at a distance derived from BoundingRadius.
+    void FocusTarget(const Math::Vector3f& TargetCenter, const float BoundingRadius) noexcept
+    {
+        if (!Math::IsFinite(TargetCenter[0]) || !Math::IsFinite(TargetCenter[1]) || !Math::IsFinite(TargetCenter[2]))
+        {
+            return;
+        }
+        Math::Vector3f Forward = Column(2) * -1.0f;
+        if (Forward.LengthSquared() < 1e-6f)
+        {
+            Forward = Math::Vector3f(-0.45f, -0.35f, -0.82f);
+        }
+        Forward = Forward.Normalized();
+        const Math::Vector3f Back = Forward * -1.0f;
+        const Math::Vector3f WorldUp(0.0f, 1.0f, 0.0f);
+        Math::Vector3f Right = Math::Vector3f::Cross(WorldUp, Back);
+        if (Right.LengthSquared() < 1e-6f)
+        {
+            Right = Math::Vector3f(1.0f, 0.0f, 0.0f);
+        }
+        else
+        {
+            Right = Right.Normalized();
+        }
+        const Math::Vector3f Up = Math::Vector3f::Cross(Back, Right).Normalized();
+
+        const float SafeRadius = Math::IsFinite(BoundingRadius) && BoundingRadius > 0.0f ? BoundingRadius : 0.75f;
+        const float Distance = Math::Clamp(SafeRadius * 2.8f, 1.5f, 50.0f);
+        const Math::Vector3f Position = TargetCenter + Back * Distance;
+
+        CameraToWorld = Math::Matrix4f::Identity();
+        SetColumn(0, Right);
+        SetColumn(1, Up);
+        SetColumn(2, Back);
+        SetColumn(3, Position);
+    }
 
     bool Update(const FPlatformInputFrame& Input, const double DeltaSeconds) noexcept
     {
@@ -88,7 +148,7 @@ private:
         SetColumn(2, Back);
     }
 
-    static constexpr float MoveSpeed = 3.0f;
+    float MoveSpeed = 3.0f;
     static constexpr double MaxMoveSeconds = 0.05;
     static constexpr double MouseSensitivity = 0.0025;
     Math::Matrix4f CameraToWorld = Math::Matrix4f::Identity();

@@ -115,9 +115,19 @@ int TranslateMouseButton(EPlatformMouseButton Button) noexcept
 
 void FImGuiPlatformBridge::BeginFrame(uint32 DisplayWidth, uint32 DisplayHeight, double DeltaSeconds) noexcept
 {
+    bLeftMousePressed = false;
+    bLeftMouseReleased = false;
     bRightMousePressed = false;
     bRightMouseReleased = false;
     bCtrlSPressed = false;
+    bCtrlZPressed = false;
+    bCtrlYPressed = false;
+    bQPressed = false;
+    bWPressed = false;
+    bEPressed = false;
+    bRPressed = false;
+    bFPressed = false;
+    WheelDeltaY = 0.0f;
 
     ImGuiIO& IO = ImGui::GetIO();
     IO.DisplaySize = ImVec2(static_cast<float>(DisplayWidth), static_cast<float>(DisplayHeight));
@@ -137,7 +147,9 @@ void FImGuiPlatformBridge::ProcessEvent(FPlatformWindowId WindowId, const FPlatf
     switch (Event.Type)
     {
     case EPlatformEventType::MousePosition:
-        IO.AddMousePosEvent(static_cast<float>(Event.MouseX), static_cast<float>(Event.MouseY));
+        MouseX = static_cast<float>(Event.MouseX);
+        MouseY = static_cast<float>(Event.MouseY);
+        IO.AddMousePosEvent(MouseX, MouseY);
         break;
     case EPlatformEventType::MouseButtonPressed:
     {
@@ -146,7 +158,12 @@ void FImGuiPlatformBridge::ProcessEvent(FPlatformWindowId WindowId, const FPlatf
         {
             IO.AddMouseButtonEvent(Button, true);
         }
-        if (Event.MouseButton == EPlatformMouseButton::Right)
+        if (Event.MouseButton == EPlatformMouseButton::Left)
+        {
+            bLeftMouseDown = true;
+            bLeftMousePressed = true;
+        }
+        else if (Event.MouseButton == EPlatformMouseButton::Right)
         {
             bRightMouseDown = true;
             bRightMousePressed = true;
@@ -160,7 +177,12 @@ void FImGuiPlatformBridge::ProcessEvent(FPlatformWindowId WindowId, const FPlatf
         {
             IO.AddMouseButtonEvent(Button, false);
         }
-        if (Event.MouseButton == EPlatformMouseButton::Right)
+        if (Event.MouseButton == EPlatformMouseButton::Left)
+        {
+            bLeftMouseDown = false;
+            bLeftMouseReleased = true;
+        }
+        else if (Event.MouseButton == EPlatformMouseButton::Right)
         {
             bRightMouseDown = false;
             bRightMouseReleased = true;
@@ -168,6 +190,7 @@ void FImGuiPlatformBridge::ProcessEvent(FPlatformWindowId WindowId, const FPlatf
         break;
     }
     case EPlatformEventType::MouseScrolled:
+        WheelDeltaY += Event.WheelDeltaY;
         IO.AddMouseWheelEvent(Event.WheelDeltaX, Event.WheelDeltaY);
         break;
     case EPlatformEventType::TextInput:
@@ -193,9 +216,38 @@ void FImGuiPlatformBridge::ProcessEvent(FPlatformWindowId WindowId, const FPlatf
         {
             IO.AddKeyEvent(Key, bDown);
         }
-        if (bDown && !Event.bRepeat && Event.Key == EPlatformKey::S && (bLeftCtrlDown || bRightCtrlDown))
+        if (bDown && !Event.bRepeat)
         {
-            bCtrlSPressed = true;
+            if (bLeftCtrlDown || bRightCtrlDown)
+            {
+                if (Event.Key == EPlatformKey::S)
+                {
+                    bCtrlSPressed = true;
+                }
+                else if (Event.Key == EPlatformKey::Z)
+                {
+                    if (bLeftShiftDown || bRightShiftDown)
+                    {
+                        bCtrlYPressed = true;
+                    }
+                    else
+                    {
+                        bCtrlZPressed = true;
+                    }
+                }
+                else if (Event.Key == EPlatformKey::Y)
+                {
+                    bCtrlYPressed = true;
+                }
+            }
+            else if (!bLeftAltDown && !bRightAltDown)
+            {
+                if (Event.Key == EPlatformKey::Q) bQPressed = true;
+                else if (Event.Key == EPlatformKey::W) bWPressed = true;
+                else if (Event.Key == EPlatformKey::E) bEPressed = true;
+                else if (Event.Key == EPlatformKey::R) bRPressed = true;
+                else if (Event.Key == EPlatformKey::F) bFPressed = true;
+            }
         }
         break;
     }
@@ -218,6 +270,10 @@ void FImGuiPlatformBridge::ProcessEvent(FPlatformWindowId WindowId, const FPlatf
 void FImGuiPlatformBridge::ResetModifiersAndButtons() noexcept
 {
     ImGuiIO& IO = ImGui::GetIO();
+    if (bLeftMouseDown)
+    {
+        bLeftMouseReleased = true;
+    }
     if (bRightMouseDown)
     {
         bRightMouseReleased = true;
@@ -228,6 +284,7 @@ void FImGuiPlatformBridge::ResetModifiersAndButtons() noexcept
     bRightShiftDown = false;
     bLeftAltDown = false;
     bRightAltDown = false;
+    bLeftMouseDown = false;
     bRightMouseDown = false;
     IO.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
     IO.AddMouseButtonEvent(ImGuiMouseButton_Right, false);

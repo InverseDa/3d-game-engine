@@ -248,6 +248,12 @@ struct FRHIRasterizerStateDesc
     bool bFrontCounterClockwise = false; // true: CCW is the right side (OpenGL Default); false: CW is the right side (DirectX Default)
 };
 
+enum class EPrimitiveTopology : uint8
+{
+    TriangleList = 0,
+    LineList,
+};
+
 struct FRHIPipelineDesc_Graphics
 {
     LE::String Name;
@@ -261,6 +267,7 @@ struct FRHIPipelineDesc_Graphics
     LE::Array<FRHIVertexInputAttribute> VertexAttributes;
 
     // State
+    EPrimitiveTopology Topology = EPrimitiveTopology::TriangleList;
     FRHIBlendStateDesc BlendState;
     FRHIDepthStencilStateDesc DepthStencilState;
     FRHIRasterizerStateDesc RasterizerState;

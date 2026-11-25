@@ -9,6 +9,7 @@
 #include "RHI/RHITexture.h"
 #include "Renderer/BasePass.h"
 #include "Renderer/CanvasPass.h"
+#include "Renderer/OverlayPass.h"
 #include "Renderer/SceneRenderPipeline.h"
 #include "Renderer/RenderAssetProvider.h"
 #include "Renderer/RenderResourceOwnership.h"
@@ -208,12 +209,42 @@ UniquePtr<FRHIPipeline_Graphics> CreateCanvasPipeline(FRHIDevice& Device, FRHISh
     return OwnRHI(Device.CreateGraphicsPipeline(Desc));
 }
 
+UniquePtr<FRHIPipeline_Graphics> CreateOverlayPipeline(FRHIDevice& Device, FRHIShader& VertexShader, FRHIShader& PixelShader,
+                                                       const char* Name, const EPrimitiveTopology Topology, const bool bDepthTest)
+{
+    FRHIPipelineDesc_Graphics Desc;
+    if (!Desc.Name.TryAssign(Name) ||
+        !Desc.VertexBindings.TryPushBack({0, sizeof(FOverlayVertex), false}) ||
+        !Desc.VertexAttributes.TryPushBack({0, 0, EPixelFormat::R32G32B32_FLOAT, offsetof(FOverlayVertex, Position)}) ||
+        !Desc.VertexAttributes.TryPushBack({1, 0, EPixelFormat::R8G8B8A8_UNORM, offsetof(FOverlayVertex, ColorRGBA8)}))
+    {
+        return {};
+    }
+    Desc.VertexShader = &VertexShader;
+    Desc.PixelShader = &PixelShader;
+    Desc.Topology = Topology;
+    Desc.RenderTargetCount = 1;
+    Desc.RenderTargetFormats[0] = ViewportColorFormat;
+    Desc.DepthStencilFormat = SceneDepthFormat;
+    Desc.DepthStencilState.bDepthTestEnable = bDepthTest;
+    Desc.DepthStencilState.bDepthWriteEnable = false;
+    Desc.DepthStencilState.DepthFunc = ECompareFunction::LessEqual;
+    Desc.RasterizerState.CullMode = ECullMode::None;
+    Desc.RasterizerState.FillMode = EFillMode::Solid;
+    Desc.BlendState.bEnable = true;
+    Desc.PushConstants.StageFlags = EShaderStage::Vertex;
+    Desc.PushConstants.Size = sizeof(FOverlayConstants);
+    return OwnRHI(Device.CreateGraphicsPipeline(Desc));
+}
+
 struct FCanvasFrameSlot
 {
     UniquePtr<FRHIBuffer> VertexBuffer;
     uint64 VertexCapacity = 0;
     UniquePtr<FRHIBuffer> IndexBuffer;
     uint64 IndexCapacity = 0;
+    UniquePtr<FRHIBuffer> OverlayVertexBuffer;
+    uint64 OverlayVertexCapacity = 0;
     HashMap<FRHITextureView*, UniquePtr<FRHIBindGroup>> BindGroups;
     Array<FRHIBindGroup*> ResolvedBindGroups;
 
@@ -409,6 +440,30 @@ struct FSceneRenderer::FState
         return true;
     }
 
+    bool EnsureOverlaySlotBuffer(FCanvasFrameSlot& Slot, const uint64 RequiredVertexBytes) noexcept
+    {
+        if (RequiredVertexBytes > 0 && (!Slot.OverlayVertexBuffer || Slot.OverlayVertexCapacity < RequiredVertexBytes))
+        {
+            const uint64 NewCapacity = Math::Max(RequiredVertexBytes, Slot.OverlayVertexCapacity * 2u);
+            FRHIBufferDesc Desc;
+            if (!Desc.Name.TryAssign("OverlayVertexBuffer"))
+            {
+                return false;
+            }
+            Desc.Size = NewCapacity;
+            Desc.Usage = static_cast<uint32>(EResourceUsage::Upload);
+            Desc.UsageFlag = static_cast<uint32>(EBufferUsageFlags::VertexBuffer);
+            UniquePtr<FRHIBuffer> NewBuffer = OwnRHI(Device.CreateBuffer(Desc));
+            if (!NewBuffer)
+            {
+                return false;
+            }
+            Slot.OverlayVertexBuffer = std::move(NewBuffer);
+            Slot.OverlayVertexCapacity = NewCapacity;
+        }
+        return true;
+    }
+
     FRHIBindGroup* ResolveCanvasBindGroup(FCanvasFrameSlot& Slot, FRHITextureView* const TextureView) noexcept
     {
         if (TextureView == nullptr || !CanvasLayout || !CanvasSampler)
@@ -440,15 +495,22 @@ struct FSceneRenderer::FState
     UniquePtr<FRHIShader> ShadowDepthVertex;
     UniquePtr<FRHIShader> CanvasVertex;
     UniquePtr<FRHIShader> CanvasPixel;
+    UniquePtr<FRHIShader> OverlayVertex;
+    UniquePtr<FRHIShader> OverlayPixel;
     UniquePtr<FRHIBindGroupLayout> MaterialLayout;
     UniquePtr<FRHIBindGroupLayout> PostProcessLayout;
     UniquePtr<FRHISampler> PostProcessSampler;
     UniquePtr<FRHIBindGroupLayout> CanvasLayout;
     UniquePtr<FRHISampler> CanvasSampler;
     UniquePtr<FRHIPipeline_Graphics> CanvasPipeline;
+    UniquePtr<FRHIPipeline_Graphics> OverlayDepthLinePipeline;
+    UniquePtr<FRHIPipeline_Graphics> OverlayDepthTrianglePipeline;
+    UniquePtr<FRHIPipeline_Graphics> OverlayTopLinePipeline;
+    UniquePtr<FRHIPipeline_Graphics> OverlayTopTrianglePipeline;
     static constexpr uint32 CanvasSlotCount = 2;
     EPixelFormat CanvasSwapchainFormat = EPixelFormat::Unknown;
     bool bCanvasEnabled = false;
+    bool bOverlayEnabled = false;
     FCanvasFrameSlot CanvasSlots[CanvasSlotCount];
     FDirectionalShadowMaps ShadowMaps;
     UniquePtr<FBasePassShaderPipeline> BasePass;
@@ -506,6 +568,25 @@ bool FSceneRenderer::Initialize(FRHIDevice& Device, const FSceneRenderShaders& S
         }
         Candidate->CanvasSwapchainFormat = Target.Format;
         Candidate->bCanvasEnabled = true;
+    }
+    if (!Shaders.OverlayVertex.Code.IsEmpty() || !Shaders.OverlayPixel.Code.IsEmpty())
+    {
+        Candidate->OverlayVertex = CreateShader(Device, EShaderStage::Vertex, Shaders.OverlayVertex);
+        Candidate->OverlayPixel = CreateShader(Device, EShaderStage::Pixel, Shaders.OverlayPixel);
+        if (!Candidate->OverlayVertex || !Candidate->OverlayPixel)
+        {
+            return false;
+        }
+        Candidate->OverlayDepthLinePipeline = CreateOverlayPipeline(Device, *Candidate->OverlayVertex, *Candidate->OverlayPixel, "OverlayDepthLinePipeline", EPrimitiveTopology::LineList, true);
+        Candidate->OverlayDepthTrianglePipeline = CreateOverlayPipeline(Device, *Candidate->OverlayVertex, *Candidate->OverlayPixel, "OverlayDepthTrianglePipeline", EPrimitiveTopology::TriangleList, true);
+        Candidate->OverlayTopLinePipeline = CreateOverlayPipeline(Device, *Candidate->OverlayVertex, *Candidate->OverlayPixel, "OverlayTopLinePipeline", EPrimitiveTopology::LineList, false);
+        Candidate->OverlayTopTrianglePipeline = CreateOverlayPipeline(Device, *Candidate->OverlayVertex, *Candidate->OverlayPixel, "OverlayTopTrianglePipeline", EPrimitiveTopology::TriangleList, false);
+        if (!Candidate->OverlayDepthLinePipeline || !Candidate->OverlayDepthTrianglePipeline ||
+            !Candidate->OverlayTopLinePipeline || !Candidate->OverlayTopTrianglePipeline)
+        {
+            return false;
+        }
+        Candidate->bOverlayEnabled = true;
     }
     if (!Candidate->ShadowMaps.Initialize(Device, Candidate->ShadowDepthVertex.Get()))
     {
@@ -695,7 +776,8 @@ ERenderFrameRecordResult FSceneRenderer::RecordFrame(FRenderFrameScope& Frame, F
     return State->Graph.RenderFrame(Context, &Scene);
 }
 
-ERenderFrameRecordResult FSceneRenderer::RecordFrameWithCanvas(FRenderFrameScope& Frame, FRHISwapchain& Swapchain, const FRenderScene& Scene, const FCanvasDrawList& Canvas)
+ERenderFrameRecordResult FSceneRenderer::RecordFrameWithCanvas(FRenderFrameScope& Frame, FRHISwapchain& Swapchain, const FRenderScene& Scene,
+                                                                 const FCanvasDrawList& Canvas, const FOverlayDrawList* const Overlay)
 {
     if (!State || !State->bCanvasEnabled || !State->CanvasPipeline || !State->Targets || !State->Targets->ViewportColor ||
         !State->Targets->ViewportColorView || !State->Targets->ViewportPostProcessPipeline || Frame.Scheduler == nullptr ||
@@ -759,7 +841,53 @@ ERenderFrameRecordResult FSceneRenderer::RecordFrameWithCanvas(FRenderFrameScope
         }
     }
 
+    FOverlayPassResources OverlayResources;
+    bool bUseOverlayPass = false;
+    if (Overlay != nullptr && !Overlay->IsEmpty() && State->bOverlayEnabled && !Scene.Cameras.IsEmpty())
+    {
+        const std::size_t TotalOverlayVertices = Overlay->GetTotalVertexCount();
+        const uint64 OverlayBytes = static_cast<uint64>(TotalOverlayVertices) * sizeof(FOverlayVertex);
+        if (!State->EnsureOverlaySlotBuffer(CanvasSlot, OverlayBytes))
+        {
+            return ERenderFrameRecordResult::Error;
+        }
+        auto* const Mapped = static_cast<FOverlayVertex*>(CanvasSlot.OverlayVertexBuffer->Map(0, OverlayBytes));
+        if (Mapped == nullptr)
+        {
+            return ERenderFrameRecordResult::Error;
+        }
+        uint32 WriteOffset = 0;
+        auto PackVertices = [&](const Array<FOverlayVertex>& Source, uint32& OutOffset, uint32& OutCount) {
+            OutOffset = WriteOffset;
+            OutCount = static_cast<uint32>(Source.Size());
+            if (OutCount > 0)
+            {
+                std::memcpy(Mapped + WriteOffset, Source.Data(), static_cast<std::size_t>(OutCount) * sizeof(FOverlayVertex));
+                WriteOffset += OutCount;
+            }
+        };
+        PackVertices(Overlay->DepthLines, OverlayResources.DepthLineVertexOffset, OverlayResources.DepthLineVertexCount);
+        PackVertices(Overlay->DepthTriangles, OverlayResources.DepthTriangleVertexOffset, OverlayResources.DepthTriangleVertexCount);
+        PackVertices(Overlay->TopLines, OverlayResources.TopLineVertexOffset, OverlayResources.TopLineVertexCount);
+        PackVertices(Overlay->TopTriangles, OverlayResources.TopTriangleVertexOffset, OverlayResources.TopTriangleVertexCount);
+        CanvasSlot.OverlayVertexBuffer->Unmap();
+
+        OverlayResources.ColorTexture = Targets.ViewportColor.Get();
+        OverlayResources.ColorView = Targets.ViewportColorView.Get();
+        OverlayResources.DepthTexture = Targets.Depth.Get();
+        OverlayResources.DepthView = Targets.DepthView.Get();
+        OverlayResources.DepthLinePipeline = State->OverlayDepthLinePipeline.Get();
+        OverlayResources.DepthTrianglePipeline = State->OverlayDepthTrianglePipeline.Get();
+        OverlayResources.TopLinePipeline = State->OverlayTopLinePipeline.Get();
+        OverlayResources.TopTrianglePipeline = State->OverlayTopTrianglePipeline.Get();
+        OverlayResources.VertexBuffer = CanvasSlot.OverlayVertexBuffer.Get();
+        OverlayResources.ViewProjection = Scene.Cameras[0].ViewProjection;
+        OverlayResources.TargetResourceName = "ViewportColor";
+        bUseOverlayPass = FOverlayPass::IsConfigurationValid(OverlayResources);
+    }
+
     FDirectionalShadowPass ShadowPass(ShadowFrame);
+    FOverlayPass OverlayPass(OverlayResources);
     FCanvasPassResources CanvasResources;
     CanvasResources.BackBufferView = Frame.GetBackBufferView();
     CanvasResources.SampledViewportTexture = Targets.ViewportColor.Get();
@@ -785,6 +913,7 @@ ERenderFrameRecordResult FSceneRenderer::RecordFrameWithCanvas(FRenderFrameScope
     Desc.PostProcessResources.BindGroup = Targets.PostProcessBinding.Get();
     Desc.PostProcessResources.OutputResourceName = "ViewportColor";
     Desc.PostProcessResources.bMarkOutput = false;
+    Desc.OverlayPass = bUseOverlayPass ? &OverlayPass : nullptr;
     Desc.CanvasPass = &CanvasPass;
     FSceneRenderPipeline Pipeline(Desc);
 

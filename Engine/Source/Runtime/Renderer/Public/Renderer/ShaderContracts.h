@@ -97,4 +97,13 @@ static_assert(offsetof(FCanvasConstants, Translate) == 8);
 static_assert(offsetof(FCanvasConstants, Flags) == 16);
 static_assert(std::is_trivially_copyable<FCanvasConstants>::value);
 
+// Mirrors Engine/Shaders/Contracts/OverlayBindings.lsi (Push Constant, 64 bytes).
+struct alignas(16) FOverlayConstants
+{
+    Math::Matrix4f ViewProjection = Math::Matrix4f::Identity();
+};
+
+static_assert(sizeof(FOverlayConstants) == 64, "FOverlayConstants must match OverlayBindings.lsi (64 bytes)");
+static_assert(std::is_trivially_copyable<FOverlayConstants>::value);
+
 } // namespace LE

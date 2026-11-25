@@ -1,0 +1,15 @@
+#ifndef LE_SHADER_CONTRACTS_OVERLAY_BINDINGS_LSI
+#define LE_SHADER_CONTRACTS_OVERLAY_BINDINGS_LSI
+
+struct FOverlayConstants
+{
+    float4 ViewProjectionRow0;
+    float4 ViewProjectionRow1;
+    float4 ViewProjectionRow2;
+    float4 ViewProjectionRow3;
+};
+
+[[vk::push_constant]]
+ConstantBuffer<FOverlayConstants> OverlayConstants;
+
+#endif

@@ -13,6 +13,7 @@ struct FSceneRenderPipelineDesc
     IRenderPass* ShadowPass = nullptr;
     FBasePassResources BasePassResources;
     FPostProcessPassResources PostProcessResources;
+    IRenderPass* OverlayPass = nullptr;
     IRenderPass* CanvasPass = nullptr;
 };
 

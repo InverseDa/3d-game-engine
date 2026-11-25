@@ -26,6 +26,8 @@ export const DefaultEngineVulkanShaders: readonly VulkanShader[] = [
     { Name: "ShadowDepthVS", Source: "Passes/ShadowDepthVS.lsf", Stage: "vert", EntryPoint: "MainVS" },
     { Name: "CanvasVS", Source: "Passes/CanvasVS.lsf", Stage: "vert", EntryPoint: "MainVS" },
     { Name: "CanvasPS", Source: "Passes/CanvasPS.lsf", Stage: "frag", EntryPoint: "MainPS" },
+    { Name: "OverlayVS", Source: "Passes/OverlayVS.lsf", Stage: "vert", EntryPoint: "MainVS" },
+    { Name: "OverlayPS", Source: "Passes/OverlayPS.lsf", Stage: "frag", EntryPoint: "MainPS" },
 ];
 
 const CompilerAction = fileURLToPath(new URL("./CompileVulkanShader.ts", import.meta.url));

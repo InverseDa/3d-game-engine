@@ -52,6 +52,8 @@ private:
     Array<uint32> ShadowDepthVertex;
     Array<uint32> CanvasVertex;
     Array<uint32> CanvasPixel;
+    Array<uint32> OverlayVertex;
+    Array<uint32> OverlayPixel;
 };
 
 } // namespace LE
