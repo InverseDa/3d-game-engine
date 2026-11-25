@@ -11,9 +11,18 @@ struct FDirectionalLightData
     bool bEnabled;
 };
 
-float3 EvaluateDirectionalPBR(FSurfaceData Surface, FDirectionalLightData Light, float ShadowVisibility)
+struct FIBLData
 {
-    if (!Light.bEnabled || !Surface.bReceivesLighting)
+    float3 Irradiance;
+    float3 PrefilteredSpecular;
+    float2 EnvBRDF;
+    float3 SkyTintIntensity;
+    bool bEnabled;
+};
+
+float3 EvaluatePBR(FSurfaceData Surface, FDirectionalLightData Light, float ShadowVisibility, FIBLData IBL)
+{
+    if (!Surface.bReceivesLighting || (!Light.bEnabled && !IBL.bEnabled))
     {
         return Surface.BaseColor + Surface.Emissive;
     }
@@ -21,7 +30,9 @@ float3 EvaluateDirectionalPBR(FSurfaceData Surface, FDirectionalLightData Light,
     {
         return Surface.Emissive;
     }
-    if (max(Light.Radiance.r, max(Light.Radiance.g, Light.Radiance.b)) <= 0.0)
+
+    const bool bHasDirect = Light.bEnabled && max(Light.Radiance.r, max(Light.Radiance.g, Light.Radiance.b)) > 0.0;
+    if (!bHasDirect && !IBL.bEnabled)
     {
         return Surface.Emissive;
     }
@@ -35,31 +46,57 @@ float3 EvaluateDirectionalPBR(FSurfaceData Surface, FDirectionalLightData Light,
     const float3 F0 = lerp(float3(0.04, 0.04, 0.04), Surface.BaseColor, Metallic);
     const float3 DiffuseColor = Surface.BaseColor * (1.0 - Metallic);
 
-    const float NdotL = saturate(dot(N, L));
     const float NdotV = max(dot(N, V), 1e-4);
 
     float3 Direct = float3(0.0, 0.0, 0.0);
-    if (NdotL > 0.0 && ShadowVisibility > 0.0)
+    if (bHasDirect)
     {
-        float3 H;
-        if (TryNormalizeSafe(V + L, H))
+        const float NdotL = saturate(dot(N, L));
+        if (NdotL > 0.0 && ShadowVisibility > 0.0)
         {
-            const float NdotH = saturate(dot(N, H));
-            const float VdotH = saturate(dot(V, H));
-            const float D = D_GGX(NdotH, Alpha);
-            const float Vis = V_SmithGGXCorrelated(NdotV, NdotL, Alpha);
-            const float3 F = F_Schlick(VdotH, F0);
-            const float3 Diffuse = (1.0 - F) * DiffuseColor * (1.0 / LE_PI);
-            const float3 Specular = (D * Vis) * F;
-            Direct = (Diffuse + Specular) * Light.Radiance * (NdotL * ShadowVisibility);
+            float3 H;
+            if (TryNormalizeSafe(V + L, H))
+            {
+                const float NdotH = saturate(dot(N, H));
+                const float VdotH = saturate(dot(V, H));
+                const float D = D_GGX(NdotH, Alpha);
+                const float Vis = V_SmithGGXCorrelated(NdotV, NdotL, Alpha);
+                const float3 F = F_Schlick(VdotH, F0);
+                const float3 Diffuse = (1.0 - F) * DiffuseColor * (1.0 / LE_PI);
+                const float3 Specular = (D * Vis) * F;
+                Direct = (Diffuse + Specular) * Light.Radiance * (NdotL * ShadowVisibility);
+            }
         }
     }
 
     const float AO = lerp(1.0, saturate(Surface.Occlusion), saturate(Surface.OcclusionStrength));
-    const float HemiWeight = N.y * 0.5 + 0.5;
-    const float3 AmbientRadiance = Light.Radiance * lerp(0.025, 0.06, HemiWeight);
-    const float3 Ambient = AmbientRadiance * (DiffuseColor + F0 * (0.5 - 0.25 * Roughness)) * AO;
+    float3 Ambient = float3(0.0, 0.0, 0.0);
+    if (IBL.bEnabled)
+    {
+        const float3 F_IBL = F_SchlickRoughness(NdotV, F0, Roughness);
+        const float3 kD = (1.0 - F_IBL) * (1.0 - Metallic);
+        const float3 DiffuseIBL = kD * Surface.BaseColor * IBL.Irradiance;
+        const float3 SpecularIBL = IBL.PrefilteredSpecular * (F_IBL * IBL.EnvBRDF.x + IBL.EnvBRDF.y);
+        Ambient = (DiffuseIBL + SpecularIBL) * IBL.SkyTintIntensity * AO;
+    }
+    else if (bHasDirect)
+    {
+        const float HemiWeight = N.y * 0.5 + 0.5;
+        const float3 AmbientRadiance = Light.Radiance * lerp(0.025, 0.06, HemiWeight);
+        Ambient = AmbientRadiance * (DiffuseColor + F0 * (0.5 - 0.25 * Roughness)) * AO;
+    }
     return Direct + Ambient + Surface.Emissive;
+}
+
+float3 EvaluateDirectionalPBR(FSurfaceData Surface, FDirectionalLightData Light, float ShadowVisibility)
+{
+    FIBLData DisabledIBL;
+    DisabledIBL.Irradiance = float3(0.0, 0.0, 0.0);
+    DisabledIBL.PrefilteredSpecular = float3(0.0, 0.0, 0.0);
+    DisabledIBL.EnvBRDF = float2(0.0, 0.0);
+    DisabledIBL.SkyTintIntensity = float3(0.0, 0.0, 0.0);
+    DisabledIBL.bEnabled = false;
+    return EvaluatePBR(Surface, Light, ShadowVisibility, DisabledIBL);
 }
 
 #endif

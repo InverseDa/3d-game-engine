@@ -59,30 +59,46 @@ bool IsViewBindingValid(const FBasePassResources& Pass) noexcept
     const auto& Depth = View.ShadowDepthTexture->GetDesc();
     const auto& Layouts = Pass.Pipeline->GetDesc().BindGroupLayouts;
     const auto& Group = View.BindGroup->GetDesc();
-    if (Group.Layout == nullptr || Group.Layout != Layouts[ShaderBindings::BasePassViewSet] || Group.Items.Size() != 3 || Depth.Format != SceneDepthFormat || !Depth.bIsDepthStencil || !Depth.bIsShaderResource)
+    if (Group.Layout == nullptr || Group.Layout != Layouts[ShaderBindings::BasePassViewSet] || Group.Items.Size() != 7 || Depth.Format != SceneDepthFormat || !Depth.bIsDepthStencil || !Depth.bIsShaderResource)
     {
         return false;
     }
     const auto& Layout = Group.Layout->GetDesc();
-    if (Layout.SetIndex != ShaderBindings::BasePassViewSet || Layout.Bindings.Size() != 3)
+    if (Layout.SetIndex != ShaderBindings::BasePassViewSet || Layout.Bindings.Size() != 7)
     {
         return false;
     }
     const auto& UniformLayout = Layout.Bindings[0];
     const auto& DepthLayout = Layout.Bindings[1];
     const auto& SamplerLayout = Layout.Bindings[2];
+    const auto& IrradianceLayout = Layout.Bindings[3];
+    const auto& PrefilterLayout = Layout.Bindings[4];
+    const auto& BrdfLutLayout = Layout.Bindings[5];
+    const auto& IblSamplerLayout = Layout.Bindings[6];
     if (UniformLayout.Binding != ShaderBindings::ViewUniformsBinding || UniformLayout.Count != 1 || UniformLayout.Type != ERHIBindGroupItemType::UniformBuffer || UniformLayout.StageFlags != ViewUniformStages ||
         DepthLayout.Binding != ShaderBindings::ShadowDepthBinding || DepthLayout.Count != 1 || DepthLayout.Type != ERHIBindGroupItemType::SampledImage || DepthLayout.StageFlags != EShaderStage::Pixel ||
-        SamplerLayout.Binding != ShaderBindings::ShadowSamplerBinding || SamplerLayout.Count != 1 || SamplerLayout.Type != ERHIBindGroupItemType::Sampler || SamplerLayout.StageFlags != EShaderStage::Pixel)
+        SamplerLayout.Binding != ShaderBindings::ShadowSamplerBinding || SamplerLayout.Count != 1 || SamplerLayout.Type != ERHIBindGroupItemType::Sampler || SamplerLayout.StageFlags != EShaderStage::Pixel ||
+        IrradianceLayout.Binding != ShaderBindings::IBLIrradianceBinding || IrradianceLayout.Count != 1 || IrradianceLayout.Type != ERHIBindGroupItemType::SampledImage || IrradianceLayout.StageFlags != EShaderStage::Pixel ||
+        PrefilterLayout.Binding != ShaderBindings::IBLPrefilteredBinding || PrefilterLayout.Count != 1 || PrefilterLayout.Type != ERHIBindGroupItemType::SampledImage || PrefilterLayout.StageFlags != EShaderStage::Pixel ||
+        BrdfLutLayout.Binding != ShaderBindings::IBLBRDFLUTBinding || BrdfLutLayout.Count != 1 || BrdfLutLayout.Type != ERHIBindGroupItemType::SampledImage || BrdfLutLayout.StageFlags != EShaderStage::Pixel ||
+        IblSamplerLayout.Binding != ShaderBindings::IBLSamplerBinding || IblSamplerLayout.Count != 1 || IblSamplerLayout.Type != ERHIBindGroupItemType::Sampler || IblSamplerLayout.StageFlags != EShaderStage::Pixel)
     {
         return false;
     }
     const auto& UniformItem = Group.Items[0];
     const auto& DepthItem = Group.Items[1];
     const auto& SamplerItem = Group.Items[2];
+    const auto& IrradianceItem = Group.Items[3];
+    const auto& PrefilterItem = Group.Items[4];
+    const auto& BrdfLutItem = Group.Items[5];
+    const auto& IblSamplerItem = Group.Items[6];
     return UniformItem.Binding == ShaderBindings::ViewUniformsBinding && UniformItem.Buffer == View.UniformBuffer && UniformItem.Offset == 0 && UniformItem.Range == sizeof(FViewUniforms) &&
         DepthItem.Binding == ShaderBindings::ShadowDepthBinding && DepthItem.TextureView != nullptr && DepthItem.TextureView->GetTexture() == View.ShadowDepthTexture &&
-        SamplerItem.Binding == ShaderBindings::ShadowSamplerBinding && SamplerItem.Sampler != nullptr;
+        SamplerItem.Binding == ShaderBindings::ShadowSamplerBinding && SamplerItem.Sampler != nullptr &&
+        IrradianceItem.Binding == ShaderBindings::IBLIrradianceBinding && IrradianceItem.TextureView != nullptr &&
+        PrefilterItem.Binding == ShaderBindings::IBLPrefilteredBinding && PrefilterItem.TextureView != nullptr &&
+        BrdfLutItem.Binding == ShaderBindings::IBLBRDFLUTBinding && BrdfLutItem.TextureView != nullptr &&
+        IblSamplerItem.Binding == ShaderBindings::IBLSamplerBinding && IblSamplerItem.Sampler != nullptr;
 }
 
 bool IsSampledMaterialTextureValid(const FRHITexture* Texture, const EPixelFormat ExpectedFormat, const FBasePassResources& Pass) noexcept

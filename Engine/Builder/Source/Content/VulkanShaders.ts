@@ -28,6 +28,11 @@ export const DefaultEngineVulkanShaders: readonly VulkanShader[] = [
     { Name: "CanvasPS", Source: "Passes/CanvasPS.lsf", Stage: "frag", EntryPoint: "MainPS" },
     { Name: "OverlayVS", Source: "Passes/OverlayVS.lsf", Stage: "vert", EntryPoint: "MainVS" },
     { Name: "OverlayPS", Source: "Passes/OverlayPS.lsf", Stage: "frag", EntryPoint: "MainPS" },
+    { Name: "SkyPassVS", Source: "Passes/SkyPassVS.lsf", Stage: "vert", EntryPoint: "MainVS" },
+    { Name: "SkyPassPS", Source: "Passes/SkyPassPS.lsf", Stage: "frag", EntryPoint: "MainPS" },
+    { Name: "SkyEnvBakePS", Source: "Passes/SkyEnvBakePS.lsf", Stage: "frag", EntryPoint: "MainPS" },
+    { Name: "IBLConvolvePS", Source: "Passes/IBLConvolvePS.lsf", Stage: "frag", EntryPoint: "MainPS" },
+    { Name: "BRDFLUTPS", Source: "Passes/BRDFLUTPS.lsf", Stage: "frag", EntryPoint: "MainPS" },
 ];
 
 const CompilerAction = fileURLToPath(new URL("./CompileVulkanShader.ts", import.meta.url));

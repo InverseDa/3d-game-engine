@@ -376,6 +376,10 @@ struct FBasePassFixture
         ViewLayout.Desc.Bindings.PushBack({ShaderBindings::ViewUniformsBinding, 1, ERHIBindGroupItemType::UniformBuffer, BasePassStages});
         ViewLayout.Desc.Bindings.PushBack({ShaderBindings::ShadowDepthBinding, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel});
         ViewLayout.Desc.Bindings.PushBack({ShaderBindings::ShadowSamplerBinding, 1, ERHIBindGroupItemType::Sampler, EShaderStage::Pixel});
+        ViewLayout.Desc.Bindings.PushBack({ShaderBindings::IBLIrradianceBinding, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel});
+        ViewLayout.Desc.Bindings.PushBack({ShaderBindings::IBLPrefilteredBinding, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel});
+        ViewLayout.Desc.Bindings.PushBack({ShaderBindings::IBLBRDFLUTBinding, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel});
+        ViewLayout.Desc.Bindings.PushBack({ShaderBindings::IBLSamplerBinding, 1, ERHIBindGroupItemType::Sampler, EShaderStage::Pixel});
 
         ViewUniformBuffer.Desc.Size = sizeof(FViewUniforms);
         ViewUniformBuffer.Desc.UsageFlag = static_cast<uint32>(EBufferUsageFlags::UniformBuffer);
@@ -386,6 +390,24 @@ struct FBasePassFixture
         ShadowDepth.Desc.bIsShaderResource = true;
         ShadowDepthView.Desc.Texture = &ShadowDepth;
         ShadowDepthView.Desc.Format = SceneDepthFormat;
+
+        IBLCube.Desc.Width = 1;
+        IBLCube.Desc.Height = 1;
+        IBLCube.Desc.ArrayLayers = 6;
+        IBLCube.Desc.Format = SceneColorFormat;
+        IBLCube.Desc.bIsShaderResource = true;
+        IBLCube.Desc.bIsCubeMap = true;
+        IBLCubeView.Desc.Texture = &IBLCube;
+        IBLCubeView.Desc.Format = SceneColorFormat;
+        IBLCubeView.Desc.ArrayLayers = 6;
+        IBLCubeView.Desc.bIsCubeMap = true;
+
+        BRDFLUT.Desc.Width = 1;
+        BRDFLUT.Desc.Height = 1;
+        BRDFLUT.Desc.Format = EPixelFormat::R16G16_FLOAT;
+        BRDFLUT.Desc.bIsShaderResource = true;
+        BRDFLUTView.Desc.Texture = &BRDFLUT;
+        BRDFLUTView.Desc.Format = EPixelFormat::R16G16_FLOAT;
 
         ViewGroup.Desc.Layout = &ViewLayout;
         auto& ViewUboItem = ViewGroup.Desc.Items.EmplaceBack();
@@ -398,6 +420,18 @@ struct FBasePassFixture
         auto& ShadowSamplerItem = ViewGroup.Desc.Items.EmplaceBack();
         ShadowSamplerItem.Binding = ShaderBindings::ShadowSamplerBinding;
         ShadowSamplerItem.Sampler = &ShadowSampler;
+        auto& IrradianceItem = ViewGroup.Desc.Items.EmplaceBack();
+        IrradianceItem.Binding = ShaderBindings::IBLIrradianceBinding;
+        IrradianceItem.TextureView = &IBLCubeView;
+        auto& PrefilterItem = ViewGroup.Desc.Items.EmplaceBack();
+        PrefilterItem.Binding = ShaderBindings::IBLPrefilteredBinding;
+        PrefilterItem.TextureView = &IBLCubeView;
+        auto& LutItem = ViewGroup.Desc.Items.EmplaceBack();
+        LutItem.Binding = ShaderBindings::IBLBRDFLUTBinding;
+        LutItem.TextureView = &BRDFLUTView;
+        auto& IblSamplerItem = ViewGroup.Desc.Items.EmplaceBack();
+        IblSamplerItem.Binding = ShaderBindings::IBLSamplerBinding;
+        IblSamplerItem.Sampler = &IBLSampler;
         Resources.View = {&ViewUniformBuffer, &ShadowDepth, &ViewGroup};
 
         MaterialLayout.Desc.SetIndex = ShaderBindings::BasePassMaterialSet;
@@ -543,6 +577,11 @@ struct FBasePassFixture
     FBasePassTestTexture ShadowDepth;
     FBasePassTestTextureView ShadowDepthView;
     FBasePassTestSampler ShadowSampler;
+    FBasePassTestTexture IBLCube;
+    FBasePassTestTextureView IBLCubeView;
+    FBasePassTestTexture BRDFLUT;
+    FBasePassTestTextureView BRDFLUTView;
+    FBasePassTestSampler IBLSampler;
     FBasePassTestBindGroup ViewGroup;
     FBasePassTestBindGroupLayout MaterialLayout;
     FBasePassTestSampler Sampler;
@@ -1046,9 +1085,10 @@ int RunRHIIndexedAndPushConstantContractTests()
 
 int RunBasePassTests()
 {
-    static_assert(sizeof(FViewUniforms) == 192);
+    static_assert(sizeof(FViewUniforms) == 224);
     static_assert(sizeof(FMaterialUniforms) == 48);
     static_assert(sizeof(FObjectConstants) == 112);
+    static_assert(sizeof(FSkyUniforms) == 160);
     int Failures = 0;
     Failures += RunRHIIndexedAndPushConstantContractTests();
     Failures += RunBasePassPlanValidationTests();

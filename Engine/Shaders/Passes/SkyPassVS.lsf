@@ -1,0 +1,21 @@
+struct VSOutput
+{
+    float4 Position : SV_Position;
+    [[vk::location(0)]] float2 ClipXY : TEXCOORD0;
+};
+
+VSOutput MainVS(uint VertexId : SV_VertexID)
+{
+    const float2 Positions[3] = {
+        float2(-1.0, -1.0),
+        float2( 3.0, -1.0),
+        float2(-1.0,  3.0)
+    };
+
+    VSOutput Output;
+    const float2 Position = Positions[VertexId];
+    // Place sky triangle exactly on the far plane (z = 1.0) so LessOrEqual skips all opaque geometry
+    Output.Position = float4(Position, 1.0, 1.0);
+    Output.ClipXY = Position;
+    return Output;
+}

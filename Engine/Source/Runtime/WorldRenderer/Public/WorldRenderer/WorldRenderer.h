@@ -33,6 +33,10 @@ enum class EWorldRenderSnapshotBuildResult : uint8
     MissingMeshUV,
     InvalidDirectionalLight,
     MultipleDirectionalLights,
+    InvalidSkyAtmosphere,
+    MultipleSkyAtmospheres,
+    InvalidSkyLight,
+    MultipleSkyLights,
     InvalidNormalTransform,
 };
 

@@ -24,6 +24,7 @@ constexpr uint32 ColorHover = PackOverlayColorRGBA8(255, 215, 64, 255);
 constexpr uint32 ColorUniform = PackOverlayColorRGBA8(235, 238, 245, 255);
 constexpr uint32 ColorSelectionBounds = PackOverlayColorRGBA8(245, 185, 66, 255);
 constexpr uint32 ColorLightMarker = PackOverlayColorRGBA8(255, 224, 110, 255);
+constexpr uint32 ColorSkyMarker = PackOverlayColorRGBA8(110, 195, 255, 255);
 constexpr uint32 ColorGridMinor = PackOverlayColorRGBA8(64, 68, 76, 170);
 constexpr uint32 ColorGridAxisX = PackOverlayColorRGBA8(150, 58, 58, 220);
 constexpr uint32 ColorGridAxisZ = PackOverlayColorRGBA8(58, 96, 155, 220);
@@ -391,6 +392,8 @@ bool FEditorViewportInteraction::TryPickEntity(const FScene& Scene, const FAsset
     const auto Ids = Scene.GetEntityIds();
     const auto* Meshes = World.GetMeshComponents();
     const auto* Lights = World.GetDirectionalLightComponents();
+    const auto* SkyAtmos = World.GetSkyAtmosphereComponents();
+    const auto* SkyLights = World.GetSkyLightComponents();
     const auto* Cameras = World.GetCameraComponents();
     const Math::Vector3f CamPos = MatrixColumn3(Camera.CameraToWorld, 3);
 
@@ -448,8 +451,10 @@ bool FEditorViewportInteraction::TryPickEntity(const FScene& Scene, const FAsset
         if (!bTestedMesh)
         {
             const bool bIsLight = Lights != nullptr && World.GetComponent(*Lights, Entity) != nullptr;
+            const bool bIsSkyAtmo = SkyAtmos != nullptr && World.GetComponent(*SkyAtmos, Entity) != nullptr;
+            const bool bIsSkyLight = SkyLights != nullptr && World.GetComponent(*SkyLights, Entity) != nullptr;
             const bool bIsCamera = Cameras != nullptr && World.GetComponent(*Cameras, Entity) != nullptr;
-            if (bIsLight || bIsCamera)
+            if (bIsLight || bIsSkyAtmo || bIsSkyLight || bIsCamera)
             {
                 const Math::Vector3f Pos = MatrixColumn3(WorldMat, 3);
                 const float DistFromCam = (Pos - CamPos).Length();
@@ -937,6 +942,24 @@ void FEditorViewportInteraction::BuildOverlayDrawList(const FScene& Scene, const
                             const Math::Vector3f Pos = MatrixColumn3(WorldMat, 3);
                             const Math::Vector3f Dir = Light->Direction.LengthSquared() > 1e-8f ? Light->Direction.Normalized() : Math::Vector3f(0.0f, -1.0f, 0.0f);
                             OutDrawList.AddLine(Pos, Pos + Dir * 1.5f, ColorLightMarker, true);
+                        }
+                    }
+                    const bool bIsSkyAtmo = World.GetSkyAtmosphereComponents() != nullptr && World.GetComponent(*World.GetSkyAtmosphereComponents(), Entity) != nullptr;
+                    const bool bIsSkyLight = World.GetSkyLightComponents() != nullptr && World.GetComponent(*World.GetSkyLightComponents(), Entity) != nullptr;
+                    if (bIsSkyAtmo || bIsSkyLight)
+                    {
+                        const Math::Vector3f Pos = MatrixColumn3(WorldMat, 3);
+                        constexpr float R = 0.45f;
+                        constexpr int Segs = 24;
+                        for (int S = 0; S < Segs; ++S)
+                        {
+                            const float A0 = (TwoPi * static_cast<float>(S)) / static_cast<float>(Segs);
+                            const float A1 = (TwoPi * static_cast<float>(S + 1)) / static_cast<float>(Segs);
+                            const float C0 = std::cos(A0) * R, S0 = std::sin(A0) * R;
+                            const float C1 = std::cos(A1) * R, S1 = std::sin(A1) * R;
+                            OutDrawList.AddLine(Pos + Math::Vector3f(C0, 0.0f, S0), Pos + Math::Vector3f(C1, 0.0f, S1), ColorSkyMarker, true);
+                            OutDrawList.AddLine(Pos + Math::Vector3f(C0, S0, 0.0f), Pos + Math::Vector3f(C1, S1, 0.0f), ColorSkyMarker, true);
+                            OutDrawList.AddLine(Pos + Math::Vector3f(0.0f, C0, S0), Pos + Math::Vector3f(0.0f, C1, S1), ColorSkyMarker, true);
                         }
                     }
                 }

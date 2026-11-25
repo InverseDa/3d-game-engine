@@ -197,7 +197,12 @@ bool FDemoShaderBundle::Load(StringView ExecutableDirectory) noexcept
         !LoadShader(ShaderDirectory.View(), "BasePassPS.spv", SpirvFragmentModel, FragmentEntryPoint, Candidate.BasePassPixel) ||
         !LoadShader(ShaderDirectory.View(), "PostProcessVS.spv", SpirvVertexModel, VertexEntryPoint, Candidate.PostProcessVertex) ||
         !LoadShader(ShaderDirectory.View(), "PostProcessPS.spv", SpirvFragmentModel, FragmentEntryPoint, Candidate.PostProcessPixel) ||
-        !LoadShader(ShaderDirectory.View(), "ShadowDepthVS.spv", SpirvVertexModel, VertexEntryPoint, Candidate.ShadowDepthVertex))
+        !LoadShader(ShaderDirectory.View(), "ShadowDepthVS.spv", SpirvVertexModel, VertexEntryPoint, Candidate.ShadowDepthVertex) ||
+        !LoadShader(ShaderDirectory.View(), "SkyPassVS.spv", SpirvVertexModel, VertexEntryPoint, Candidate.SkyPassVertex) ||
+        !LoadShader(ShaderDirectory.View(), "SkyPassPS.spv", SpirvFragmentModel, FragmentEntryPoint, Candidate.SkyPassPixel) ||
+        !LoadShader(ShaderDirectory.View(), "SkyEnvBakePS.spv", SpirvFragmentModel, FragmentEntryPoint, Candidate.SkyEnvBakePixel) ||
+        !LoadShader(ShaderDirectory.View(), "IBLConvolvePS.spv", SpirvFragmentModel, FragmentEntryPoint, Candidate.IBLConvolvePixel) ||
+        !LoadShader(ShaderDirectory.View(), "BRDFLUTPS.spv", SpirvFragmentModel, FragmentEntryPoint, Candidate.BRDFLUTPixel))
     {
         return false;
     }
@@ -207,13 +212,18 @@ bool FDemoShaderBundle::Load(StringView ExecutableDirectory) noexcept
 
 FSceneRenderShaders FDemoShaderBundle::GetShaders() const noexcept
 {
-    return {
-        DescribeShader(BasePassVertex, VertexEntryPoint),
-        DescribeShader(BasePassPixel, FragmentEntryPoint),
-        DescribeShader(PostProcessVertex, VertexEntryPoint),
-        DescribeShader(PostProcessPixel, FragmentEntryPoint),
-        DescribeShader(ShadowDepthVertex, VertexEntryPoint),
-    };
+    FSceneRenderShaders Shaders{};
+    Shaders.BasePassVertex = DescribeShader(BasePassVertex, VertexEntryPoint);
+    Shaders.BasePassPixel = DescribeShader(BasePassPixel, FragmentEntryPoint);
+    Shaders.PostProcessVertex = DescribeShader(PostProcessVertex, VertexEntryPoint);
+    Shaders.PostProcessPixel = DescribeShader(PostProcessPixel, FragmentEntryPoint);
+    Shaders.ShadowDepthVertex = DescribeShader(ShadowDepthVertex, VertexEntryPoint);
+    Shaders.SkyPassVertex = DescribeShader(SkyPassVertex, VertexEntryPoint);
+    Shaders.SkyPassPixel = DescribeShader(SkyPassPixel, FragmentEntryPoint);
+    Shaders.SkyEnvBakePixel = DescribeShader(SkyEnvBakePixel, FragmentEntryPoint);
+    Shaders.IBLConvolvePixel = DescribeShader(IBLConvolvePixel, FragmentEntryPoint);
+    Shaders.BRDFLUTPixel = DescribeShader(BRDFLUTPixel, FragmentEntryPoint);
+    return Shaders;
 }
 
 } // namespace LE

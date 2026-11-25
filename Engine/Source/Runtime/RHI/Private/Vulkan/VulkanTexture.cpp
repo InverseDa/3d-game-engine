@@ -112,6 +112,10 @@ VkImageAspectFlags ToVkImageAspect(const FRHITextureDesc& Desc)
 
 VkImageViewType ToVkImageViewType(const FRHITextureDesc& Desc, const FRHITextureViewDesc& ViewDesc)
 {
+    if (ViewDesc.bIsCubeMap)
+    {
+        return VK_IMAGE_VIEW_TYPE_CUBE;
+    }
     if (Desc.Depth > 1)
     {
         return VK_IMAGE_VIEW_TYPE_3D;
@@ -142,9 +146,18 @@ FVulkanRHITexture::FVulkanRHITexture(FVulkanRHIDevice* InDevice, const FRHITextu
         return;
     }
 
+    if (Desc.bIsCubeMap && (Desc.ArrayLayers != 6 || Desc.Depth != 1 || Desc.Width != Desc.Height))
+    {
+        LE_LOG(LogRHI, Error, "Texture creation rejected invalid cubemap desc ({}x{}x{}, layers={}).", Desc.Width, Desc.Height, Desc.Depth, Desc.ArrayLayers);
+        return;
+    }
     VkImageCreateInfo Info{};
     {
         Info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        if (Desc.bIsCubeMap)
+        {
+            Info.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+        }
         Info.imageType = (Desc.Depth > 1) ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
         Info.format = ToVkFormat(InDesc.Format);
         if (Info.format == VK_FORMAT_UNDEFINED)
@@ -290,6 +303,13 @@ void FVulkanRHITextureView::InitTextureView(FVulkanRHITexture* InOwner, VkImageV
         return;
     }
 
+    if (Desc.bIsCubeMap && (!this->Owner->GetDesc().bIsCubeMap || Desc.ArrayLayers != 6 || Desc.ArraySlice != 0))
+    {
+        LE_LOG(LogRHI, Error, "TextureView creation rejected invalid cubemap view desc (ownerCube={}, slice={}, layers={}).",
+               this->Owner->GetDesc().bIsCubeMap, Desc.ArraySlice, Desc.ArrayLayers);
+        this->View = VK_NULL_HANDLE;
+        return;
+    }
     VkImageViewCreateInfo Info{};
     {
         Info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;

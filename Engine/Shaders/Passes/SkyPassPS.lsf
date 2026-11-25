@@ -1,0 +1,45 @@
+#include "../Common/Math.lsi"
+#include "../Contracts/SkyBindings.lsi"
+#include "../Shading/Atmosphere.lsi"
+
+struct PSInput
+{
+    [[vk::location(0)]] float2 ClipXY : TEXCOORD0;
+};
+
+float4 MainPS(PSInput Input) : SV_Target0
+{
+    const float4 WorldRay = TransformRowMajor4(
+        SkyUniforms.InvViewProjRow0,
+        SkyUniforms.InvViewProjRow1,
+        SkyUniforms.InvViewProjRow2,
+        SkyUniforms.InvViewProjRow3,
+        float4(Input.ClipXY, 1.0, 1.0));
+    float3 ViewDir;
+    if (!TryNormalizeSafe(WorldRay.xyz / max(abs(WorldRay.w), 1e-5), ViewDir))
+    {
+        ViewDir = float3(0.0, 1.0, 0.0);
+    }
+
+    const float3 SunDir = SkyUniforms.SunDirectionAndEnabled.w != 0.0
+                              ? SkyUniforms.SunDirectionAndEnabled.xyz
+                              : normalize(float3(0.35, 0.65, 0.65));
+    const float3 SunRadiance = SkyUniforms.SunDirectionAndEnabled.w != 0.0
+                                   ? SkyUniforms.SunRadianceAndDiscIntensity.rgb
+                                   : float3(1.0, 0.96, 0.90);
+
+    const float3 SkyColor = EvaluatePhysicalAtmosphere(
+        ViewDir,
+        SunDir,
+        SunRadiance,
+        SkyUniforms.RayleighScatteringAndHeight.xyz,
+        SkyUniforms.MieScatteringAndAnisotropy.xyz,
+        SkyUniforms.GroundAlbedoAndLuminance.xyz,
+        SkyUniforms.MieScatteringAndAnisotropy.w,
+        SkyUniforms.RayleighScatteringAndHeight.w,
+        SkyUniforms.SunRadianceAndDiscIntensity.w,
+        SkyUniforms.GroundAlbedoAndLuminance.w,
+        true);
+
+    return float4(SkyColor, 1.0);
+}

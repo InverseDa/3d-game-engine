@@ -274,6 +274,29 @@ ESceneOperationResult RestoreScene(const FSceneDocument& Document, const FSceneA
                 return ReportComponent(Diagnostic, Mutation, Record.Id);
             }
         }
+        if (Record.bHasSkyAtmosphere)
+        {
+            const FSceneSkyAtmosphereRecord& Sky = Record.SkyAtmosphere;
+            const auto Mutation = World.TryAddComponent(*World.GetSkyAtmosphereComponents(), Item.Entity,
+                                                        FWorldSkyAtmosphereComponent{Sky.RayleighScattering, Sky.MieScattering, Sky.GroundAlbedo,
+                                                                                     Sky.MieAnisotropy, Sky.AtmosphereHeightKm, Sky.SunDiscIntensity,
+                                                                                     Sky.SkyLuminanceFactor, Sky.bActive});
+            if (Mutation != EComponentMutationResult::Added)
+            {
+                return ReportComponent(Diagnostic, Mutation, Record.Id);
+            }
+        }
+        if (Record.bHasSkyLight)
+        {
+            const FSceneSkyLightRecord& SkyLight = Record.SkyLight;
+            const auto Mutation = World.TryAddComponent(*World.GetSkyLightComponents(), Item.Entity,
+                                                        FWorldSkyLightComponent{SkyLight.SourceMode, SkyLight.TintColor, SkyLight.Intensity,
+                                                                                SkyLight.LowerHemisphereLuminance, SkyLight.bActive});
+            if (Mutation != EComponentMutationResult::Added)
+            {
+                return ReportComponent(Diagnostic, Mutation, Record.Id);
+            }
+        }
     }
     OutScene = std::move(Candidate);
     return Report(Diagnostic, EResult::Success);
@@ -307,7 +330,7 @@ ESceneOperationResult ValidateSceneMeshTransforms(const FSceneDocument& Document
     bool bHasMeshNormals = false;
     for (const FSceneEntityRecord& Record : Document.Entities)
     {
-        bHasActiveLight |= Record.bHasDirectionalLight && Record.DirectionalLight.bActive;
+        bHasActiveLight |= (Record.bHasDirectionalLight && Record.DirectionalLight.bActive) || (Record.bHasSkyLight && Record.SkyLight.bActive);
         bHasMeshNormals |= Record.bHasMesh && MeshNormals.HasNormals(MeshNormals.Context, Record.Mesh.Mesh);
         if (bHasActiveLight && bHasMeshNormals)
         {
@@ -432,6 +455,21 @@ ESceneOperationResult CaptureScene(const FScene& Scene, const FAssetRegistry& Re
         {
             Record.bHasDirectionalLight = true;
             Record.DirectionalLight = {Light->Direction, Light->Color, Light->Intensity, Light->bActive};
+        }
+        const auto* const Sky = World.GetComponent(*World.GetSkyAtmosphereComponents(), Entity);
+        if (Sky != nullptr)
+        {
+            Record.bHasSkyAtmosphere = true;
+            Record.SkyAtmosphere = {Sky->RayleighScattering, Sky->MieScattering, Sky->GroundAlbedo,
+                                    Sky->MieAnisotropy, Sky->AtmosphereHeightKm, Sky->SunDiscIntensity,
+                                    Sky->SkyLuminanceFactor, Sky->bActive};
+        }
+        const auto* const SkyLight = World.GetComponent(*World.GetSkyLightComponents(), Entity);
+        if (SkyLight != nullptr)
+        {
+            Record.bHasSkyLight = true;
+            Record.SkyLight = {SkyLight->SourceMode, SkyLight->TintColor, SkyLight->Intensity,
+                               SkyLight->LowerHemisphereLuminance, SkyLight->bActive};
         }
         if (!Candidate.Entities.TryPushBack(std::move(Record)))
         {

@@ -11,6 +11,7 @@
 #include "Renderer/CanvasPass.h"
 #include "Renderer/OverlayPass.h"
 #include "Renderer/SceneRenderPipeline.h"
+#include "Renderer/SkyPass.h"
 #include "Renderer/RenderAssetProvider.h"
 #include "Renderer/RenderResourceOwnership.h"
 #include "Renderer/Renderer.h"
@@ -497,6 +498,11 @@ struct FSceneRenderer::FState
     UniquePtr<FRHIShader> CanvasPixel;
     UniquePtr<FRHIShader> OverlayVertex;
     UniquePtr<FRHIShader> OverlayPixel;
+    UniquePtr<FRHIShader> SkyPassVertex;
+    UniquePtr<FRHIShader> SkyPassPixel;
+    UniquePtr<FRHIShader> SkyEnvBakePixel;
+    UniquePtr<FRHIShader> IBLConvolvePixel;
+    UniquePtr<FRHIShader> BRDFLUTPixel;
     UniquePtr<FRHIBindGroupLayout> MaterialLayout;
     UniquePtr<FRHIBindGroupLayout> PostProcessLayout;
     UniquePtr<FRHISampler> PostProcessSampler;
@@ -511,7 +517,9 @@ struct FSceneRenderer::FState
     EPixelFormat CanvasSwapchainFormat = EPixelFormat::Unknown;
     bool bCanvasEnabled = false;
     bool bOverlayEnabled = false;
+    bool bSkyEnabled = false;
     FCanvasFrameSlot CanvasSlots[CanvasSlotCount];
+    FSkyEnvironmentBaker SkyEnvironment;
     FDirectionalShadowMaps ShadowMaps;
     UniquePtr<FBasePassShaderPipeline> BasePass;
     UniquePtr<FSceneTargets> Targets;
@@ -588,7 +596,39 @@ bool FSceneRenderer::Initialize(FRHIDevice& Device, const FSceneRenderShaders& S
         }
         Candidate->bOverlayEnabled = true;
     }
-    if (!Candidate->ShadowMaps.Initialize(Device, Candidate->ShadowDepthVertex.Get()))
+    const bool bAnySkyShaderProvided = !Shaders.SkyPassVertex.Code.IsEmpty() || !Shaders.SkyPassPixel.Code.IsEmpty() ||
+                                       !Shaders.SkyEnvBakePixel.Code.IsEmpty() || !Shaders.IBLConvolvePixel.Code.IsEmpty() ||
+                                       !Shaders.BRDFLUTPixel.Code.IsEmpty();
+    FBasePassIBLSlotViews SlotIBLViews[FRenderFrameScheduler::FrameSlotCount];
+    const FBasePassIBLSlotViews* SlotIBLViewsPtr = nullptr;
+    if (bAnySkyShaderProvided)
+    {
+        Candidate->SkyPassVertex = CreateShader(Device, EShaderStage::Vertex, Shaders.SkyPassVertex);
+        Candidate->SkyPassPixel = CreateShader(Device, EShaderStage::Pixel, Shaders.SkyPassPixel);
+        Candidate->SkyEnvBakePixel = CreateShader(Device, EShaderStage::Pixel, Shaders.SkyEnvBakePixel);
+        Candidate->IBLConvolvePixel = CreateShader(Device, EShaderStage::Pixel, Shaders.IBLConvolvePixel);
+        Candidate->BRDFLUTPixel = CreateShader(Device, EShaderStage::Pixel, Shaders.BRDFLUTPixel);
+        if (!Candidate->SkyPassVertex || !Candidate->SkyPassPixel || !Candidate->SkyEnvBakePixel ||
+            !Candidate->IBLConvolvePixel || !Candidate->BRDFLUTPixel)
+        {
+            return false;
+        }
+        FSkyEnvironmentShaders SkyShaders;
+        SkyShaders.FullscreenVertex = Candidate->PostProcessVertex.Get();
+        SkyShaders.SkyPassVertex = Candidate->SkyPassVertex.Get();
+        SkyShaders.SkyPassPixel = Candidate->SkyPassPixel.Get();
+        SkyShaders.SkyEnvBakePixel = Candidate->SkyEnvBakePixel.Get();
+        SkyShaders.IBLConvolvePixel = Candidate->IBLConvolvePixel.Get();
+        SkyShaders.BRDFLUTPixel = Candidate->BRDFLUTPixel.Get();
+        if (!Candidate->SkyEnvironment.Initialize(Device, SkyShaders))
+        {
+            return false;
+        }
+        Candidate->SkyEnvironment.GetBasePassIBLSlotViews(SlotIBLViews);
+        SlotIBLViewsPtr = SlotIBLViews;
+        Candidate->bSkyEnabled = true;
+    }
+    if (!Candidate->ShadowMaps.Initialize(Device, Candidate->ShadowDepthVertex.Get(), SlotIBLViewsPtr))
     {
         return false;
     }
@@ -744,12 +784,25 @@ ERenderFrameRecordResult FSceneRenderer::RecordFrame(FRenderFrameScope& Frame, F
     }
     State->FrameScheduler = Frame.Scheduler;
     const FSceneTargets& Targets = *State->Targets;
-    FDirectionalShadowFrame ShadowFrame;
-    if (!State->ShadowMaps.PrepareFrame(Frame.GetSlotIndex(), Scene, ShadowFrame))
+    if (State->bSkyEnabled && !State->SkyEnvironment.PrepareAndBakeSlot(Frame.GetSlotIndex(), Scene))
     {
         return ERenderFrameRecordResult::Error;
     }
+    FDirectionalShadowFrame ShadowFrame;
+    if (!State->ShadowMaps.PrepareFrame(Frame.GetSlotIndex(), Scene, ShadowFrame, State->bSkyEnabled))
+    {
+        return ERenderFrameRecordResult::Error;
+    }
+    FSkyPassResources SkyResources;
+    bool bUseSkyPass = false;
+    if (State->bSkyEnabled && Scene.bHasSkyAtmosphere)
+    {
+        bUseSkyPass = State->SkyEnvironment.BuildSkyPassResources(
+            Frame.GetSlotIndex(), Targets.Color.Get(), Targets.ColorView.Get(),
+            Targets.Depth.Get(), Targets.DepthView.Get(), SkyResources);
+    }
     FDirectionalShadowPass ShadowPass(ShadowFrame);
+    FSkyPass SkyPass(SkyResources);
     FSceneRenderPipelineDesc Desc;
     Desc.ShadowPass = &ShadowPass;
     Desc.BasePassResources.SceneColorTexture = Targets.Color.Get();
@@ -758,6 +811,7 @@ ERenderFrameRecordResult FSceneRenderer::RecordFrame(FRenderFrameScope& Frame, F
     Desc.BasePassResources.SceneDepthView = Targets.DepthView.Get();
     Desc.BasePassResources.Pipeline = State->BasePass->Pipeline.Get();
     Desc.BasePassResources.View = ShadowFrame.View;
+    Desc.SkyPass = bUseSkyPass ? &SkyPass : nullptr;
     Desc.PostProcessResources.SceneColorTexture = Targets.Color.Get();
     Desc.PostProcessResources.SceneColorView = Targets.ColorView.Get();
     Desc.PostProcessResources.BackBufferView = Frame.GetBackBufferView();
@@ -787,8 +841,12 @@ ERenderFrameRecordResult FSceneRenderer::RecordFrameWithCanvas(FRenderFrameScope
     }
     State->FrameScheduler = Frame.Scheduler;
     const FSceneTargets& Targets = *State->Targets;
+    if (State->bSkyEnabled && !State->SkyEnvironment.PrepareAndBakeSlot(Frame.GetSlotIndex(), Scene))
+    {
+        return ERenderFrameRecordResult::Error;
+    }
     FDirectionalShadowFrame ShadowFrame;
-    if (!State->ShadowMaps.PrepareFrame(Frame.GetSlotIndex(), Scene, ShadowFrame))
+    if (!State->ShadowMaps.PrepareFrame(Frame.GetSlotIndex(), Scene, ShadowFrame, State->bSkyEnabled))
     {
         return ERenderFrameRecordResult::Error;
     }
@@ -886,7 +944,17 @@ ERenderFrameRecordResult FSceneRenderer::RecordFrameWithCanvas(FRenderFrameScope
         bUseOverlayPass = FOverlayPass::IsConfigurationValid(OverlayResources);
     }
 
+    FSkyPassResources SkyResources;
+    bool bUseSkyPass = false;
+    if (State->bSkyEnabled && Scene.bHasSkyAtmosphere)
+    {
+        bUseSkyPass = State->SkyEnvironment.BuildSkyPassResources(
+            Frame.GetSlotIndex(), Targets.Color.Get(), Targets.ColorView.Get(),
+            Targets.Depth.Get(), Targets.DepthView.Get(), SkyResources);
+    }
+
     FDirectionalShadowPass ShadowPass(ShadowFrame);
+    FSkyPass SkyPass(SkyResources);
     FOverlayPass OverlayPass(OverlayResources);
     FCanvasPassResources CanvasResources;
     CanvasResources.BackBufferView = Frame.GetBackBufferView();
@@ -906,6 +974,7 @@ ERenderFrameRecordResult FSceneRenderer::RecordFrameWithCanvas(FRenderFrameScope
     Desc.BasePassResources.SceneDepthView = Targets.DepthView.Get();
     Desc.BasePassResources.Pipeline = State->BasePass->Pipeline.Get();
     Desc.BasePassResources.View = ShadowFrame.View;
+    Desc.SkyPass = bUseSkyPass ? &SkyPass : nullptr;
     Desc.PostProcessResources.SceneColorTexture = Targets.Color.Get();
     Desc.PostProcessResources.SceneColorView = Targets.ColorView.Get();
     Desc.PostProcessResources.BackBufferView = Targets.ViewportColorView.Get();

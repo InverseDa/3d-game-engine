@@ -30,6 +30,8 @@ World 持有 Mesh 和 Material 的类型化资产句柄。WorldRenderer 将句�
 | `Meshes` | `LE::Array<FRenderMeshProxy>` | 经主相机剔除并确定性排序的绘制代理，携带实体标识、变换、包围盒、材质 UUID 和借用的 Mesh/Material 引用 |
 | `ShadowCasters` | `LE::Array<FRenderShadowCaster>` | 启用方向光时从相机剔除前的几何收集 Mesh 引用、世界变换和包围盒 |
 | `Lights` | `LE::Array<FRenderLightProxy>` | 零或一个方向光，携带世界空间朝光方向与线性 RGB 强度 |
+| `SkyAtmosphere` / `bHasSkyAtmosphere` | `FRenderSkyAtmosphereProxy` | 零或一个物理大气散射配置（Rayleigh/Mie 系数、各向异性、大气高度、太阳盘强度、天空亮度、地面反照率） |
+| `SkyLight` / `bHasSkyLight` | `FRenderSkyLightProxy` | 零或一个环境天光 IBL 配置（`CaptureAtmosphere` / `SpecifiedColor`、色调、强度、下半球亮度） |
 | `Cameras` | `LE::Array<FRenderCameraProxy>` | 恰好一个 primary camera，复制 View/Projection/ViewProjection、primitive ID 与 viewport |
 
 `FMaterialAsset` 包含 `ERenderMeshPassMask`，用于判断网格能否参与相应的颜色 Pass。
@@ -171,24 +173,29 @@ Pipeline.AddPass(&PassB);
 
 ## 5. SceneRenderPipeline 与 SimpleRenderPipeline
 
-### 5.1 默认场景管线（ShadowDepth → BasePass → PostProcessPass）
+### 5.1 默认场景管线（ShadowDepth → BasePass [→ SkyPass] → PostProcessPass [→ OverlayPass] [→ CanvasPass]）
 
-`FSceneRenderer` 是默认场景管线入口，持有着色器模块、管线、布局、`R16G16B16A16_FLOAT` HDR SceneColor 和 `D32_FLOAT` SceneDepth 附件、PostProcess 绑定及双帧槽 Set 0 View/Light/Shadow 资源。引擎 Shader 源码独立位于 `Engine/Shaders/`，按 `Common/`、`Contracts/`、`Shading/`、`Passes/` 分层，并与 `Renderer/ShaderContracts.h` 保持静态布局对齐。调整尺寸时先构建候选附件与 PostProcess 资源，等待已提交帧，再替换原资源。
+`FSceneRenderer` 是默认场景管线入口，持有着色器模块、管线、布局、`R16G16B16A16_FLOAT` HDR SceneColor 和 `D32_FLOAT` SceneDepth 附件、PostProcess 绑定、按需 GPU 烘焙的 Split-Sum IBL 资源（`FSkyEnvironmentBaker`）及双帧槽 Set 0 View/Light/Shadow/IBL 资源。引擎 Shader 源码独立位于 `Engine/Shaders/`，按 `Common/`、`Contracts/`、`Shading/`、`Passes/` 分层，并与 `Renderer/ShaderContracts.h` 保持静态布局对齐。调整尺寸时先构建候选附件与 PostProcess 资源，等待已提交帧，再替换原资源。
 
-`FSceneRenderPipeline` 编排三个彼此独立的渲染 Pass：`FDirectionalShadowPass`（`ShadowDepth`）、`FBasePass`（`BasePass`）与 `FPostProcessPass`（`PostProcessPass`）。`FBasePass` 将线性 HDR 辐射率写入 `SceneColor` 与 `SceneDepth`，独立的 `FPostProcessPass` 通过 `FPostProcessPassResources` 采样 HDR `SceneColor` 并应用 Stephen Hill ACESFit 色调映射，输出 `[0, 1]` 线性色至 sRGB BackBuffer（由硬件执行单次 Linear → sRGB 编码）。
+`FSceneRenderPipeline` 编排核心场景 Pass：`FDirectionalShadowPass`（`ShadowDepth`）、`FBasePass`（`BasePass`）、可选的 `FSkyPass`（`SkyPass`，仅当场景存在有效 `SkyAtmosphere` 且已加载天空着色器时插入）与 `FPostProcessPass`（`PostProcessPass`），在编辑器/画布模式下追加可选 `FOverlayPass` 与 `FCanvasPass`。`FBasePass` 将线性 HDR 辐射率写入 `SceneColor` 与 `SceneDepth`，`FSkyPass` 以 `LessEqual` 只读深度测试在 `z = 1.0` 远平面填充背景大气并保留前景像素，独立的 `FPostProcessPass` 通过 `FPostProcessPassResources` 采样 HDR `SceneColor` 并应用 Stephen Hill ACESFit 色调映射，输出 `[0, 1]` 线性色至 sRGB 目标。
 
 #### `FBasePass`
 
 `FRenderAssetProvider` 将已解码的 CPU 网格与材质转换为 BasePass payload。网格上传位置、白色顶点色、UV、法线、四分量切线（`FBasePassVertex`, 60 字节）和索引。Renderer 创建按更新频率分层的绑定契约：
-- **Set 0（Per-View/Frame，双帧槽）**：`b0` `FViewUniforms`（192 字节，含 `ViewProjection`、`CameraWorldPosition`、方向光与阴影矩阵/参数）、`t1` `ShadowDepth`、`s2` 硬件比较采样器 `ShadowCompareSampler`。
+- **Set 0（Per-View/Frame，双帧槽）**：`b0` `FViewUniforms`（224 字节，含 `ViewProjection`、`CameraWorldPosition`、方向光、阴影矩阵/参数、`SkyLightTintAndIntensity` 与 `IBLParams`）、`t1` `ShadowDepth`、`s2` 硬件比较采样器 `ShadowCompareSampler`、`t3` `IrradianceMap`（`TextureCube`）、`t4` `PrefilteredEnvMap`（5-mip `TextureCube`）、`t5` `BRDFLUT`（256×256 `R16G16_FLOAT`）、`s6` Trilinear Clamp 采样器 `IBLSampler`。
 - **Set 1（Per-Material）**：`b0` `FMaterialUniforms`（48 字节，`BaseColorFactor` + `PBRFactors` + `EmissiveFactor`）、`t1` `BaseColorTexture`（`R8G8B8A8_SRGB`）、`t2` `MetallicRoughnessTexture`（`R8G8B8A8_UNORM`）、`t3` `NormalTexture`（`R8G8B8A8_UNORM`）、`t4` `OcclusionTexture`（`R8G8B8A8_UNORM`）、`t5` `EmissiveTexture`（`R8G8B8A8_SRGB`）、`s6` Trilinear Linear + 受设备能力上限钳制的各向异性采样器（上限 8x）。缺省贴图槽位回退至内置 1×1 白图（SRGB/Linear）或平法线图 `(128,128,255,255)`。
 - **Push Constant（Per-Draw）**：`FObjectConstants`（112 字节，`LocalToWorld` 与逆转置法线行，其中 `NormalToWorldRows[0].w = bHasNormals`、`NormalToWorldRows[1].w = bHasTangents`）。
 
 首次请求某个 `(AssetId, ETextureUploadSemantic)` 纹理时，provider 按通道语义在 CPU 生成完整 Mipmap 链（`SRGBColor` 线性盒滤波、`LinearData` 直接盒滤波、`LinearNormal` 盒滤波后逐纹素重归一化），写入 staging 缓冲并逐 mip 拷贝上传，等待专用 fence 确认完成后创建覆盖全 mip 层级的视图并加入会话缓存（同一图像被多个线性槽位如 ORM 共享时只上传一次）。
 
-- Preflight 在产生计划前验证唯一 primary camera、`R16G16B16A16_FLOAT` HDR SceneColor、`D32_FLOAT` depth、extent、opaque blend/depth contract、slot0 60 字节 vertex binding、VB/IB usage/size、R16/R32 index format、Set 0 View/Shadow 绑定、有效持久 Material ID 及匹配的 Set 1 七槽位材质绑定。
-- 光照使用 mesh v3/v4 的显式顶点法线与切线（`Shading/PBR.lsi` + `Shading/Lighting.lsi`），在线性空间计算能量守恒的 Cook-Torrance GGX 金属度-粗糙度直接光、TBN 法线贴图扰动、受 AO 调制的轻量半球环境填充与 HDR 自发光，直接写入 HDR `SceneColor`，不在线性着色阶段做 LDR 截断。
+- Preflight 在产生计划前验证唯一 primary camera、`R16G16B16A16_FLOAT` HDR SceneColor、`D32_FLOAT` depth、extent、opaque blend/depth contract、slot0 60 字节 vertex binding、VB/IB usage/size、R16/R32 index format、Set 0 View/Shadow/IBL 七槽位绑定、有效持久 Material ID 及匹配的 Set 1 七槽位材质绑定。
+- 光照使用 mesh v3/v4 的显式顶点法线与切线（`Shading/PBR.lsi` + `Shading/Lighting.lsi`），在线性空间计算能量守恒的 Cook-Torrance GGX 金属度-粗糙度直接光、TBN 法线贴图扰动、Split-Sum IBL 漫反射/高光环境光（当 `SkyLight` 启用时，无 `SkyLight` 时回退至经典半球环境光以保持 `DemoContent` 零回归）与 HDR 自发光，直接写入 HDR `SceneColor`。
 - 零可见 mesh 仍是有效计划，BasePass 仍清除 HDR `SceneColor`/depth。
+
+#### `FSkyPass` 与 `FSkyEnvironmentBaker`
+
+- `FSkyPass` 在 `BasePass` 之后、`PostProcessPass` 之前执行，加载现有 `SceneColor` 与 `SceneDepth`（`LoadOp::Load`），开启 `LessEqual` 深度测试并关闭深度写入，通过 `SkyPassVS/PS` 在 `z = 1.0` 远平面绘制全屏三角形，实时求值单次 Rayleigh/Mie 物理大气散射、太阳盘光晕与地面下半球过渡。
+- `FSkyEnvironmentBaker` 在初始化时一次性在 GPU 烘焙 256×256 `R16G16_FLOAT` Split-Sum `BRDFLUT`；每帧仅当 `SkyLight` 启用且影响环境的太阳/大气/天光参数发生变化时，按帧槽在离屏队列同步烘焙 128×128×6 环境立方体贴图、32×32×6 漫反射辐照度立方体贴图与 5-mip 128×128×6 GGX 预滤波高光立方体贴图，静态帧零重复烘焙开销。
 
 #### `FDirectionalShadowPass`
 
@@ -312,7 +319,8 @@ sink 缺失或拒绝时不会提交，未转移资源仍由 RFG 精确清理。
 | `Public/Renderer/SimpleRenderPass.h` | `FSimpleRenderPass` |
 | `Public/Renderer/SimpleRenderPipeline.h` | `FSimpleRenderPipeline` |
 | `Public/Renderer/ShaderContracts.h` | C++ 与 `Engine/Shaders/Contracts/*.lsi` 对齐的 Set 0/1 与 PushConstant 契约 |
-| `Public/Renderer/BasePass.h` | BasePass、双帧槽 Set 0 View/Light/Shadow 资源与阴影 Pass |
+| `Public/Renderer/BasePass.h` | BasePass、双帧槽 Set 0 View/Light/Shadow/IBL 资源与阴影 Pass |
+| `Public/Renderer/SkyPass.h` | 物理大气 `FSkyPass` 与按需 GPU Split-Sum IBL 烘焙器 `FSkyEnvironmentBaker` |
 | `Public/Renderer/PostProcessPass.h` | 独立的 HDR SceneColor PostProcess Pass 与 `FPostProcessPassResources`（支持直写 BackBuffer 或离屏 `ViewportColor`） |
 | `Public/Renderer/CanvasPass.h` | 后端无关的 2D 裁剪图元画布 Pass（`FCanvasPass`、`FCanvasVertex`、`FCanvasDrawList`） |
 | `Public/Renderer/OverlayPass.h` | 后端无关的 3D 世界空间辅助线框/Gizmo 覆盖 Pass（`FOverlayPass`、`FOverlayVertex`、`FOverlayDrawList`） |
@@ -323,7 +331,8 @@ sink 缺失或拒绝时不会提交，未转移资源仍由 RFG 精确清理。
 | `Private/Renderer/RenderFrameScheduler.cpp` | 两槽 Acquire/record/Submit/Present 状态机 |
 | `Private/Renderer/RenderGraphBuilderBridge.cpp` | `FRenderGraphBuilderBridge` 实现 |
 | `Private/Renderer/Passes/BasePass.cpp` | BasePass preflight、RFG Setup 与 RHI Record |
-| `Private/Renderer/Passes/DirectionalShadow.cpp` | Set 0 View/Shadow 帧槽资源、光源正交变换和深度 Pass |
+| `Private/Renderer/Passes/DirectionalShadow.cpp` | Set 0 View/Shadow/IBL 帧槽资源、光源正交变换和深度 Pass |
+| `Private/Renderer/Passes/SkyPass.cpp` | `FSkyPass` 远平面天空渲染与 `FSkyEnvironmentBaker` 离屏 Cubemap/BRDF LUT 烘焙 |
 | `Private/Renderer/Passes/PostProcessPass.cpp` | 独立 `FPostProcessPass` 的校验、RFG Setup 与 RHI Record |
 | `Private/Renderer/Passes/OverlayPass.cpp` | 通用 3D `FOverlayPass`（深度测试层 + 顶层覆盖层、SRGB 线性解码、动态上传顶点缓冲） |
 | `Private/Renderer/Passes/CanvasPass.cpp` | 通用 2D `FCanvasPass`（动态 Scissor、Alpha Blend、SRGB/线性色彩一致性与 `ViewportColor` RFG 读依赖） |

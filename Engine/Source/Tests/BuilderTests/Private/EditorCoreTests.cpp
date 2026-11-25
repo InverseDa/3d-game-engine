@@ -397,10 +397,93 @@ bool TestUndoRedoCommandHistory()
     bOk &= ExpectCore(!Session.GetScene()->TryFindEntity(NewId, Found), "Undo create destroys entity");
     bOk &= ExpectCore(Session.Redo() && Session.GetScene()->TryFindEntity(NewId, Found), "Redo create restores original UUID");
 
-    // 7. Remounting clears command history
-    UniquePtr<FScene> Scene2;
-    bOk &= ExpectCore(FScene::Create(Scene2) && Session.MountHeadlessScene(std::move(Scene2)), "Mount second scene");
-    bOk &= ExpectCore(!Session.CanUndo() && !Session.CanRedo(), "Mount clears command history");
+    // 7. Peer SkyAtmosphere & SkyLight editing, validation, Undo/Redo, and Scene v3 save round-trip
+    {
+        UniquePtr<FScene> SkyScene;
+        bOk &= ExpectCore(FScene::Create(SkyScene), "Create scene for sky atmosphere/light editor tests");
+        FSceneEntityId SkyCamId, AtmoId, SkyLightId;
+        bOk &= ExpectCore(FSceneEntityId::TryGenerate(SkyCamId) && FSceneEntityId::TryGenerate(AtmoId) && FSceneEntityId::TryGenerate(SkyLightId),
+                          "Generate sky scene entity UUIDs");
+        FEntity SkyCamE, AtmoE, SkyLightE;
+        bOk &= ExpectCore(SkyScene->TryCreateEntity(SkyCamId, SkyCamE) &&
+                          SkyScene->TryCreateEntity(AtmoId, AtmoE) &&
+                          SkyScene->TryCreateEntity(SkyLightId, SkyLightE),
+                          "Create camera, skyAtmosphere, and skyLight entities");
+        FWorld& SkyWorld = SkyScene->GetWorld();
+        bOk &= ExpectCore(SkyWorld.TryAddTransform(SkyCamE, FTransform{}) == EComponentMutationResult::Added, "Add sky scene camera transform");
+        FWorldCameraComponent SkyCamComp;
+        SkyCamComp.bActive = true;
+        bOk &= ExpectCore(SkyWorld.TryAddComponent(*SkyWorld.GetCameraComponents(), SkyCamE, SkyCamComp) == EComponentMutationResult::Added, "Add sky scene camera");
+
+        FWorldSkyAtmosphereComponent AtmoComp;
+        AtmoComp.bActive = true;
+        bOk &= ExpectCore(SkyWorld.TryAddComponent(*SkyWorld.GetSkyAtmosphereComponents(), AtmoE, AtmoComp) == EComponentMutationResult::Added, "Add skyAtmosphere component");
+
+        FWorldSkyLightComponent SkyLightComp;
+        SkyLightComp.bActive = true;
+        bOk &= ExpectCore(SkyWorld.TryAddComponent(*SkyWorld.GetSkyLightComponents(), SkyLightE, SkyLightComp) == EComponentMutationResult::Added, "Add skyLight component");
+
+        const auto TempDir = std::filesystem::temp_directory_path() / "limitless_editor_sky_tests";
+        std::error_code Ec;
+        std::filesystem::create_directories(TempDir, Ec);
+        const std::string SkySaveStd = (TempDir / "SkyScene.json").generic_string();
+        const String SkySavePath(SkySaveStd.c_str());
+
+        bOk &= ExpectCore(Session.MountHeadlessScene(std::move(SkyScene), {}, SkySavePath.View()), "Mount sky scene");
+        bOk &= ExpectCore(!Session.CanUndo() && !Session.CanRedo(), "Mount clears command history");
+
+        FWorldSkyAtmosphereComponent NextAtmo = AtmoComp;
+        NextAtmo.SkyLuminanceFactor = 2.25f;
+        NextAtmo.MieAnisotropy = 0.65f;
+        bOk &= ExpectCore(Session.SetEntitySkyAtmosphere(AtmoId, NextAtmo), "SetEntitySkyAtmosphere accepts valid parameters");
+        Session.RecordSkyAtmosphereChange(AtmoId, AtmoComp, NextAtmo);
+
+        FWorldSkyAtmosphereComponent BadAtmo = NextAtmo;
+        BadAtmo.MieAnisotropy = 1.5f;
+        bOk &= ExpectCore(!Session.SetEntitySkyAtmosphere(AtmoId, BadAtmo), "SetEntitySkyAtmosphere rejects out-of-range Mie anisotropy");
+
+        FWorldSkyLightComponent NextSkyLight = SkyLightComp;
+        NextSkyLight.SourceMode = ESkyLightSourceMode::SpecifiedColor;
+        NextSkyLight.Intensity = 1.75f;
+        NextSkyLight.TintColor = Math::Vector3f(0.8f, 0.9f, 1.0f);
+        bOk &= ExpectCore(Session.SetEntitySkyLight(SkyLightId, NextSkyLight), "SetEntitySkyLight accepts valid parameters");
+        Session.RecordSkyLightChange(SkyLightId, SkyLightComp, NextSkyLight);
+
+        FWorldSkyLightComponent BadSkyLight = NextSkyLight;
+        BadSkyLight.Intensity = -0.5f;
+        bOk &= ExpectCore(!Session.SetEntitySkyLight(SkyLightId, BadSkyLight), "SetEntitySkyLight rejects negative intensity");
+
+        // Save Scene v3 and verify round-trip
+        const FEditorSaveResult SkySaveRes = Session.SaveActiveScene();
+        bOk &= ExpectCore(SkySaveRes.bSuccess, "SaveActiveScene writes Scene v3 cleanly");
+        Array<uint8> SavedBytes;
+        bOk &= ExpectCore(ReadContentFile(SkySavePath.View(), MaxSceneDocumentBytes, SavedBytes) == EFileSystemResult::Success, "Read back saved Scene v3");
+        FSceneDocument DecodedV3;
+        const StringView SavedJson(reinterpret_cast<const char*>(SavedBytes.Data()), SavedBytes.Size());
+        const std::string SavedStr(SavedJson.Data(), SavedJson.Size());
+        bOk &= ExpectCore(DecodeSceneDocument(SavedJson, DecodedV3) == ESceneDocumentResult::Success &&
+                          DecodedV3.Entities.Size() == 3 &&
+                          (SavedStr.find("\"version\": 3") != std::string::npos || SavedStr.find("\"version\":3") != std::string::npos),
+                          "Saved Scene v3 decodes with version 3 and 3 peer entities");
+
+        // Undo SkyLight -> Undo SkyAtmosphere -> Redo both
+        bOk &= ExpectCore(Session.Undo(), "Undo SkyLight edit");
+        const auto* CurSkyLight = Session.GetScene()->GetWorld().GetComponent(*Session.GetScene()->GetWorld().GetSkyLightComponents(), SkyLightE);
+        bOk &= ExpectCore(CurSkyLight != nullptr && CurSkyLight->SourceMode == ESkyLightSourceMode::CaptureAtmosphere && CurSkyLight->Intensity == 1.0f,
+                          "Undo restores original SkyLight component");
+
+        bOk &= ExpectCore(Session.Undo(), "Undo SkyAtmosphere edit");
+        const auto* CurAtmo = Session.GetScene()->GetWorld().GetComponent(*Session.GetScene()->GetWorld().GetSkyAtmosphereComponents(), AtmoE);
+        bOk &= ExpectCore(CurAtmo != nullptr && CurAtmo->SkyLuminanceFactor == 1.0f,
+                          "Undo restores original SkyAtmosphere component");
+
+        bOk &= ExpectCore(Session.Redo() && Session.Redo(), "Redo SkyAtmosphere and SkyLight edits");
+        bOk &= ExpectCore(CurAtmo->SkyLuminanceFactor == 2.25f && CurSkyLight->Intensity == 1.75f &&
+                          CurSkyLight->SourceMode == ESkyLightSourceMode::SpecifiedColor,
+                          "Redo reapplies SkyAtmosphere and SkyLight edits");
+
+        std::filesystem::remove_all(TempDir, Ec);
+    }
 
     return bOk;
 }

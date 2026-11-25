@@ -1,0 +1,20 @@
+#ifndef LE_SHADER_CONTRACTS_SKY_BINDINGS_LSI
+#define LE_SHADER_CONTRACTS_SKY_BINDINGS_LSI
+
+struct FSkyUniforms
+{
+    float4 InvViewProjRow0;
+    float4 InvViewProjRow1;
+    float4 InvViewProjRow2;
+    float4 InvViewProjRow3;
+    float4 SunDirectionAndEnabled;       // xyz: unit direction TO sun, w: bSunEnabled
+    float4 SunRadianceAndDiscIntensity;  // xyz: linear sun radiance, w: SunDiscIntensity
+    float4 RayleighScatteringAndHeight;  // xyz: Rayleigh coeffs, w: AtmosphereHeightKm
+    float4 MieScatteringAndAnisotropy;   // xyz: Mie coeffs, w: MieAnisotropy (g)
+    float4 GroundAlbedoAndLuminance;     // xyz: GroundAlbedo, w: SkyLuminanceFactor
+    float4 SkyLightColorAndLowerHemi;    // xyz: SkyLight tint color, w: LowerHemisphereLuminance
+};
+
+ConstantBuffer<FSkyUniforms> SkyUniforms : register(b0, space0);
+
+#endif

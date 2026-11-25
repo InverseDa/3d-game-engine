@@ -3,12 +3,13 @@
 #include "Asset/AssetTypes.h"
 #include "Containers/Array.h"
 #include "Containers/String.h"
+#include "World/SkyLight.h"
 #include "World/Transform.h"
 
 namespace LE
 {
 
-inline constexpr uint32 SceneDocumentVersion = 2;
+inline constexpr uint32 SceneDocumentVersion = 3;
 inline constexpr std::size_t MaxSceneDocumentBytes = 64 * 1024 * 1024;
 inline constexpr std::size_t MaxSceneEntities = 65536;
 inline constexpr std::size_t MaxSceneNameBytes = 1024;
@@ -46,6 +47,27 @@ struct FSceneDirectionalLightRecord
     bool bActive = true;
 };
 
+struct FSceneSkyAtmosphereRecord
+{
+    Math::Vector3f RayleighScattering{0.005802f, 0.013558f, 0.033100f};
+    Math::Vector3f MieScattering{0.003996f, 0.003996f, 0.003996f};
+    Math::Vector3f GroundAlbedo{0.18f, 0.17f, 0.16f};
+    float MieAnisotropy = 0.80f;
+    float AtmosphereHeightKm = 60.0f;
+    float SunDiscIntensity = 18.0f;
+    float SkyLuminanceFactor = 1.0f;
+    bool bActive = true;
+};
+
+struct FSceneSkyLightRecord
+{
+    ESkyLightSourceMode SourceMode = ESkyLightSourceMode::CaptureAtmosphere;
+    Math::Vector3f TintColor{1.0f, 1.0f, 1.0f};
+    float Intensity = 1.0f;
+    float LowerHemisphereLuminance = 0.15f;
+    bool bActive = true;
+};
+
 struct FSceneEntityRecord
 {
     explicit FSceneEntityRecord(IAllocator& Allocator = GetDefaultAllocator()) noexcept : Mesh(Allocator), Camera(Allocator) {}
@@ -56,10 +78,14 @@ struct FSceneEntityRecord
     FSceneMeshRecord Mesh;
     FSceneCameraRecord Camera;
     FSceneDirectionalLightRecord DirectionalLight;
+    FSceneSkyAtmosphereRecord SkyAtmosphere;
+    FSceneSkyLightRecord SkyLight;
     bool bHasTransform = false;
     bool bHasMesh = false;
     bool bHasCamera = false;
     bool bHasDirectionalLight = false;
+    bool bHasSkyAtmosphere = false;
+    bool bHasSkyLight = false;
 };
 
 struct FSceneDocument
@@ -84,6 +110,8 @@ enum class ESceneDocumentResult : uint8
     InvalidParent,
     ParentCycle,
     MultipleActiveDirectionalLights,
+    MultipleActiveSkyAtmospheres,
+    MultipleActiveSkyLights,
 };
 
 struct FSceneDocumentDiagnostic

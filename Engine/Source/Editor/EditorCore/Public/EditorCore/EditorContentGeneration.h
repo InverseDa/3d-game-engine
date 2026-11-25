@@ -54,6 +54,11 @@ private:
     Array<uint32> CanvasPixel;
     Array<uint32> OverlayVertex;
     Array<uint32> OverlayPixel;
+    Array<uint32> SkyPassVertex;
+    Array<uint32> SkyPassPixel;
+    Array<uint32> SkyEnvBakePixel;
+    Array<uint32> IBLConvolvePixel;
+    Array<uint32> BRDFLUTPixel;
 };
 
 } // namespace LE

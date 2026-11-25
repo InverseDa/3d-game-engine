@@ -289,6 +289,40 @@ int RunVulkanCopyTests()
     }
     RHI::DestroyResource(MipTex);
     RHI::DestroyResource(MipBuf);
+
+    // Cubemap creation, cube view, and per-face/per-mip 2D render target view on Vulkan.
+    FRHITextureDesc CubeDesc;
+    CubeDesc.Name = "TestHDRCube";
+    CubeDesc.Width = 32;
+    CubeDesc.Height = 32;
+    CubeDesc.MipLevels = 3;
+    CubeDesc.ArrayLayers = 6;
+    CubeDesc.Format = EPixelFormat::R16G16B16A16_FLOAT;
+    CubeDesc.bIsRenderTarget = true;
+    CubeDesc.bIsShaderResource = true;
+    CubeDesc.bIsCubeMap = true;
+    FRHITexture* const CubeTex = Fix.Device->CreateTexture(CubeDesc);
+    FRHITextureViewDesc CubeViewDesc;
+    CubeViewDesc.Texture = CubeTex;
+    CubeViewDesc.MipSlice = 0;
+    CubeViewDesc.MipLevels = 3;
+    CubeViewDesc.ArraySlice = 0;
+    CubeViewDesc.ArrayLayers = 6;
+    CubeViewDesc.bIsCubeMap = true;
+    FRHITextureView* const CubeView = CubeTex == nullptr ? nullptr : Fix.Device->CreateTextureView(CubeViewDesc);
+    FRHITextureViewDesc FaceViewDesc;
+    FaceViewDesc.Texture = CubeTex;
+    FaceViewDesc.MipSlice = 1;
+    FaceViewDesc.MipLevels = 1;
+    FaceViewDesc.ArraySlice = 3;
+    FaceViewDesc.ArrayLayers = 1;
+    FaceViewDesc.bIsCubeMap = false;
+    FRHITextureView* const FaceView = CubeTex == nullptr ? nullptr : Fix.Device->CreateTextureView(FaceViewDesc);
+    Failures += Expect(CubeTex != nullptr && CubeView != nullptr && FaceView != nullptr, "create HDR cubemap, cube view, and per-face 2D mip view");
+    RHI::DestroyResource(FaceView);
+    RHI::DestroyResource(CubeView);
+    RHI::DestroyResource(CubeTex);
+
     return Failures;
 }
 } // namespace

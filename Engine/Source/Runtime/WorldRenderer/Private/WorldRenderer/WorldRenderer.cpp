@@ -2,6 +2,8 @@
 
 #include "Renderer/RenderAssets.h"
 #include "World/DirectionalLight.h"
+#include "World/SkyAtmosphere.h"
+#include "World/SkyLight.h"
 #include "World/World.h"
 
 #include <algorithm>
@@ -296,7 +298,9 @@ EWorldRenderSnapshotBuildResult FWorldRenderer::BuildSnapshot(const FWorld& Worl
     const TComponentStorage<FWorldCameraComponent>* const CameraStorage = World.GetCameraComponents();
     const TComponentStorage<FWorldMeshComponent>* const MeshStorage = World.GetMeshComponents();
     const TComponentStorage<FWorldDirectionalLightComponent>* const LightStorage = World.GetDirectionalLightComponents();
-    if (CameraStorage == nullptr || MeshStorage == nullptr || LightStorage == nullptr)
+    const TComponentStorage<FWorldSkyAtmosphereComponent>* const SkyAtmosphereStorage = World.GetSkyAtmosphereComponents();
+    const TComponentStorage<FWorldSkyLightComponent>* const SkyLightStorage = World.GetSkyLightComponents();
+    if (CameraStorage == nullptr || MeshStorage == nullptr || LightStorage == nullptr || SkyAtmosphereStorage == nullptr || SkyLightStorage == nullptr)
     {
         return Fail(EWorldRenderSnapshotBuildResult::InvalidWorld, 0);
     }
@@ -306,7 +310,13 @@ EWorldRenderSnapshotBuildResult FWorldRenderer::BuildSnapshot(const FWorld& Worl
     const Span<const FEntity> MeshEntities = MeshStorage->GetEntities();
     const Span<const FWorldDirectionalLightComponent> LightComponents = LightStorage->GetComponents();
     const Span<const FEntity> LightEntities = LightStorage->GetEntities();
-    if (CameraComponents.Size() != CameraEntities.Size() || MeshComponents.Size() != MeshEntities.Size() || LightComponents.Size() != LightEntities.Size())
+    const Span<const FWorldSkyAtmosphereComponent> SkyAtmosphereComponents = SkyAtmosphereStorage->GetComponents();
+    const Span<const FEntity> SkyAtmosphereEntities = SkyAtmosphereStorage->GetEntities();
+    const Span<const FWorldSkyLightComponent> SkyLightComponents = SkyLightStorage->GetComponents();
+    const Span<const FEntity> SkyLightEntities = SkyLightStorage->GetEntities();
+    if (CameraComponents.Size() != CameraEntities.Size() || MeshComponents.Size() != MeshEntities.Size() ||
+        LightComponents.Size() != LightEntities.Size() || SkyAtmosphereComponents.Size() != SkyAtmosphereEntities.Size() ||
+        SkyLightComponents.Size() != SkyLightEntities.Size())
     {
         return Fail(EWorldRenderSnapshotBuildResult::StorageMismatch, 0);
     }
@@ -427,6 +437,69 @@ EWorldRenderSnapshotBuildResult FWorldRenderer::BuildSnapshot(const FWorld& Worl
         Proxy.Radiance = Light.Color * Light.Intensity;
     }
 
+    for (std::size_t Index = 0; Index < SkyAtmosphereComponents.Size(); ++Index)
+    {
+        const FEntity Entity = SkyAtmosphereEntities[Index];
+        const FRenderPrimitiveId PrimitiveId = MakePrimitiveId(Entity);
+        if (!World.IsAlive(Entity) || !PrimitiveId.IsValid())
+        {
+            return Fail(EWorldRenderSnapshotBuildResult::StorageMismatch, 0, PrimitiveId);
+        }
+        const FWorldSkyAtmosphereComponent& Sky = SkyAtmosphereComponents[Index];
+        if (ValidateSkyAtmosphereParameters(Sky.RayleighScattering, Sky.MieScattering, Sky.GroundAlbedo,
+                                            Sky.MieAnisotropy, Sky.AtmosphereHeightKm, Sky.SunDiscIntensity,
+                                            Sky.SkyLuminanceFactor) != ESkyAtmosphereParameterError::None)
+        {
+            return Fail(EWorldRenderSnapshotBuildResult::InvalidSkyAtmosphere, 0, PrimitiveId);
+        }
+        if (!Sky.bActive)
+        {
+            continue;
+        }
+        if (Candidate.bHasSkyAtmosphere)
+        {
+            return Fail(EWorldRenderSnapshotBuildResult::MultipleSkyAtmospheres, 0, PrimitiveId);
+        }
+        Candidate.bHasSkyAtmosphere = true;
+        Candidate.SkyAtmosphere.PrimitiveId = PrimitiveId;
+        Candidate.SkyAtmosphere.RayleighScattering = Sky.RayleighScattering;
+        Candidate.SkyAtmosphere.MieScattering = Sky.MieScattering;
+        Candidate.SkyAtmosphere.GroundAlbedo = Sky.GroundAlbedo;
+        Candidate.SkyAtmosphere.MieAnisotropy = Sky.MieAnisotropy;
+        Candidate.SkyAtmosphere.AtmosphereHeightKm = Sky.AtmosphereHeightKm;
+        Candidate.SkyAtmosphere.SunDiscIntensity = Sky.SunDiscIntensity;
+        Candidate.SkyAtmosphere.SkyLuminanceFactor = Sky.SkyLuminanceFactor;
+    }
+
+    for (std::size_t Index = 0; Index < SkyLightComponents.Size(); ++Index)
+    {
+        const FEntity Entity = SkyLightEntities[Index];
+        const FRenderPrimitiveId PrimitiveId = MakePrimitiveId(Entity);
+        if (!World.IsAlive(Entity) || !PrimitiveId.IsValid())
+        {
+            return Fail(EWorldRenderSnapshotBuildResult::StorageMismatch, 0, PrimitiveId);
+        }
+        const FWorldSkyLightComponent& SkyLight = SkyLightComponents[Index];
+        if (ValidateSkyLightParameters(SkyLight.SourceMode, SkyLight.TintColor, SkyLight.Intensity, SkyLight.LowerHemisphereLuminance) != ESkyLightParameterError::None)
+        {
+            return Fail(EWorldRenderSnapshotBuildResult::InvalidSkyLight, 0, PrimitiveId);
+        }
+        if (!SkyLight.bActive)
+        {
+            continue;
+        }
+        if (Candidate.bHasSkyLight)
+        {
+            return Fail(EWorldRenderSnapshotBuildResult::MultipleSkyLights, 0, PrimitiveId);
+        }
+        Candidate.bHasSkyLight = true;
+        Candidate.SkyLight.PrimitiveId = PrimitiveId;
+        Candidate.SkyLight.SourceMode = SkyLight.SourceMode == ESkyLightSourceMode::SpecifiedColor ? ERenderSkyLightSourceMode::SpecifiedColor : ERenderSkyLightSourceMode::CaptureAtmosphere;
+        Candidate.SkyLight.TintColor = SkyLight.TintColor;
+        Candidate.SkyLight.Intensity = SkyLight.Intensity;
+        Candidate.SkyLight.LowerHemisphereLuminance = SkyLight.LowerHemisphereLuminance;
+    }
+
     if (!Candidate.Meshes.TryReserve(MeshComponents.Size()) || (!Candidate.Lights.IsEmpty() && !Candidate.ShadowCasters.TryReserve(MeshComponents.Size())))
     {
         return Fail(EWorldRenderSnapshotBuildResult::AllocationFailed, 0);
@@ -487,7 +560,7 @@ EWorldRenderSnapshotBuildResult FWorldRenderer::BuildSnapshot(const FWorld& Worl
             return Fail(EWorldRenderSnapshotBuildResult::TransformUpdateFailed, Index, PrimitiveId);
         }
         const bool bHasNormals = ResolvedMesh->bHasNormals;
-        const bool bNeedsNormalTransform = bHasNormals && !Candidate.Lights.IsEmpty();
+        const bool bNeedsNormalTransform = bHasNormals && (!Candidate.Lights.IsEmpty() || Candidate.bHasSkyLight);
         if (!bNeedsNormalTransform && !IsFiniteMatrix(LocalToWorld))
         {
             return Fail(EWorldRenderSnapshotBuildResult::InvalidTransform, Index, PrimitiveId);

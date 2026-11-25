@@ -1,0 +1,76 @@
+static const float LE_BRDF_PI = 3.14159265359;
+
+struct PSInput
+{
+    [[vk::location(0)]] float2 UV : TEXCOORD0;
+};
+
+float RadicalInverse_VdC(uint Bits)
+{
+    Bits = (Bits << 16u) | (Bits >> 16u);
+    Bits = ((Bits & 0x55555555u) << 1u) | ((Bits & 0xAAAAAAAAu) >> 1u);
+    Bits = ((Bits & 0x33333333u) << 2u) | ((Bits & 0xCCCCCCCCu) >> 2u);
+    Bits = ((Bits & 0x0F0F0F0Fu) << 4u) | ((Bits & 0xF0F0F0F0u) >> 4u);
+    Bits = ((Bits & 0x00FF00FFu) << 8u) | ((Bits & 0xFF00FF00u) >> 8u);
+    return float(Bits) * 2.3283064365386963e-10;
+}
+
+float2 Hammersley(uint i, uint N)
+{
+    return float2(float(i) / float(N), RadicalInverse_VdC(i));
+}
+
+float3 ImportanceSampleGGX(float2 Xi, float3 N, float Roughness)
+{
+    const float A = Roughness * Roughness;
+    const float Phi = 2.0 * LE_BRDF_PI * Xi.x;
+    const float CosTheta = sqrt((1.0 - Xi.y) / max(1.0 + (A * A - 1.0) * Xi.y, 1e-6));
+    const float SinTheta = sqrt(saturate(1.0 - CosTheta * CosTheta));
+    return normalize(float3(cos(Phi) * SinTheta, sin(Phi) * SinTheta, CosTheta));
+}
+
+float GeometrySchlickGGX_IBL(float NdotV, float Roughness)
+{
+    const float K = (Roughness * Roughness) * 0.5;
+    return NdotV / max(NdotV * (1.0 - K) + K, 1e-5);
+}
+
+float GeometrySmith_IBL(float NdotV, float NdotL, float Roughness)
+{
+    return GeometrySchlickGGX_IBL(NdotV, Roughness) * GeometrySchlickGGX_IBL(NdotL, Roughness);
+}
+
+float2 MainPS(PSInput Input) : SV_Target0
+{
+    const float NdotV = max(Input.UV.x, 1e-4);
+    const float Roughness = clamp(Input.UV.y, 0.02, 1.0);
+
+    const float3 V = float3(sqrt(saturate(1.0 - NdotV * NdotV)), 0.0, NdotV);
+    const float3 N = float3(0.0, 0.0, 1.0);
+
+    float A = 0.0;
+    float B = 0.0;
+    const uint SampleCount = 256u;
+
+    for (uint i = 0u; i < SampleCount; ++i)
+    {
+        const float2 Xi = Hammersley(i, SampleCount);
+        const float3 H = ImportanceSampleGGX(Xi, N, Roughness);
+        const float3 L = normalize(2.0 * dot(V, H) * H - V);
+
+        const float NdotL = max(L.z, 0.0);
+        const float NdotH = max(H.z, 0.0);
+        const float VdotH = max(dot(V, H), 0.0);
+
+        if (NdotL > 0.0)
+        {
+            const float G = GeometrySmith_IBL(NdotV, NdotL, Roughness);
+            const float G_Vis = (G * VdotH) / max(NdotH * NdotV, 1e-5);
+            const float Fc = pow(1.0 - VdotH, 5.0);
+            A += (1.0 - Fc) * G_Vis;
+            B += Fc * G_Vis;
+        }
+    }
+
+    return float2(A, B) / float(SampleCount);
+}

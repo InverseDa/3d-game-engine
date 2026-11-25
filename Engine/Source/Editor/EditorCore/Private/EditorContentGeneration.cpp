@@ -290,7 +290,12 @@ bool FEditorShaderBundle::Load(const StringView ExecutableDirectory) noexcept
         !LoadShaderFile(ShaderDirectory.View(), "CanvasVS.spv", SpirvVertexModel, VertexEntryPoint, Candidate.CanvasVertex) ||
         !LoadShaderFile(ShaderDirectory.View(), "CanvasPS.spv", SpirvFragmentModel, FragmentEntryPoint, Candidate.CanvasPixel) ||
         !LoadShaderFile(ShaderDirectory.View(), "OverlayVS.spv", SpirvVertexModel, VertexEntryPoint, Candidate.OverlayVertex) ||
-        !LoadShaderFile(ShaderDirectory.View(), "OverlayPS.spv", SpirvFragmentModel, FragmentEntryPoint, Candidate.OverlayPixel))
+        !LoadShaderFile(ShaderDirectory.View(), "OverlayPS.spv", SpirvFragmentModel, FragmentEntryPoint, Candidate.OverlayPixel) ||
+        !LoadShaderFile(ShaderDirectory.View(), "SkyPassVS.spv", SpirvVertexModel, VertexEntryPoint, Candidate.SkyPassVertex) ||
+        !LoadShaderFile(ShaderDirectory.View(), "SkyPassPS.spv", SpirvFragmentModel, FragmentEntryPoint, Candidate.SkyPassPixel) ||
+        !LoadShaderFile(ShaderDirectory.View(), "SkyEnvBakePS.spv", SpirvFragmentModel, FragmentEntryPoint, Candidate.SkyEnvBakePixel) ||
+        !LoadShaderFile(ShaderDirectory.View(), "IBLConvolvePS.spv", SpirvFragmentModel, FragmentEntryPoint, Candidate.IBLConvolvePixel) ||
+        !LoadShaderFile(ShaderDirectory.View(), "BRDFLUTPS.spv", SpirvFragmentModel, FragmentEntryPoint, Candidate.BRDFLUTPixel))
     {
         return false;
     }
@@ -300,17 +305,22 @@ bool FEditorShaderBundle::Load(const StringView ExecutableDirectory) noexcept
 
 FSceneRenderShaders FEditorShaderBundle::GetShaders() const noexcept
 {
-    return {
-        DescribeShader(BasePassVertex, VertexEntryPoint),
-        DescribeShader(BasePassPixel, FragmentEntryPoint),
-        DescribeShader(PostProcessVertex, VertexEntryPoint),
-        DescribeShader(PostProcessPixel, FragmentEntryPoint),
-        DescribeShader(ShadowDepthVertex, VertexEntryPoint),
-        DescribeShader(CanvasVertex, VertexEntryPoint),
-        DescribeShader(CanvasPixel, FragmentEntryPoint),
-        DescribeShader(OverlayVertex, VertexEntryPoint),
-        DescribeShader(OverlayPixel, FragmentEntryPoint),
-    };
+    FSceneRenderShaders Shaders{};
+    Shaders.BasePassVertex = DescribeShader(BasePassVertex, VertexEntryPoint);
+    Shaders.BasePassPixel = DescribeShader(BasePassPixel, FragmentEntryPoint);
+    Shaders.PostProcessVertex = DescribeShader(PostProcessVertex, VertexEntryPoint);
+    Shaders.PostProcessPixel = DescribeShader(PostProcessPixel, FragmentEntryPoint);
+    Shaders.ShadowDepthVertex = DescribeShader(ShadowDepthVertex, VertexEntryPoint);
+    Shaders.CanvasVertex = DescribeShader(CanvasVertex, VertexEntryPoint);
+    Shaders.CanvasPixel = DescribeShader(CanvasPixel, FragmentEntryPoint);
+    Shaders.OverlayVertex = DescribeShader(OverlayVertex, VertexEntryPoint);
+    Shaders.OverlayPixel = DescribeShader(OverlayPixel, FragmentEntryPoint);
+    Shaders.SkyPassVertex = DescribeShader(SkyPassVertex, VertexEntryPoint);
+    Shaders.SkyPassPixel = DescribeShader(SkyPassPixel, FragmentEntryPoint);
+    Shaders.SkyEnvBakePixel = DescribeShader(SkyEnvBakePixel, FragmentEntryPoint);
+    Shaders.IBLConvolvePixel = DescribeShader(IBLConvolvePixel, FragmentEntryPoint);
+    Shaders.BRDFLUTPixel = DescribeShader(BRDFLUTPixel, FragmentEntryPoint);
+    return Shaders;
 }
 
 Span<const char> FEditorShaderBundle::GetBaselineBasePassPixelBytes() const noexcept

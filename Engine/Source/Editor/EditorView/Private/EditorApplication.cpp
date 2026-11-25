@@ -1067,6 +1067,20 @@ private:
                 Tag = "DirectionalLight";
             }
         }
+        if (const auto* SkyAtmos = World.GetSkyAtmosphereComponents())
+        {
+            if (World.GetComponent(*SkyAtmos, Entity) != nullptr)
+            {
+                Tag = "SkyAtmosphere";
+            }
+        }
+        if (const auto* SkyLights = World.GetSkyLightComponents())
+        {
+            if (World.GetComponent(*SkyLights, Entity) != nullptr)
+            {
+                Tag = "SkyLight";
+            }
+        }
 
         const String IdText = EntityId.ToString();
         char Label[256];
@@ -1173,6 +1187,8 @@ private:
                 bEditingTransform = false;
                 bEditingLight = false;
                 bEditingCamera = false;
+                bEditingSkyAtmosphere = false;
+                bEditingSkyLight = false;
                 bEditingMaterial = false;
             }
 
@@ -1287,6 +1303,147 @@ private:
                         {
                             Session.RecordDirectionalLightChange(SelectedId, LightBeforeEdit, Light);
                             bEditingLight = false;
+                        }
+                    }
+                }
+            }
+
+            // Sky Atmosphere
+            if (const auto* SkyAtmos = World.GetSkyAtmosphereComponents())
+            {
+                if (const auto* AtmoPtr = World.GetComponent(*SkyAtmos, Entity))
+                {
+                    if (ImGui::CollapsingHeader("Sky Atmosphere", ImGuiTreeNodeFlags_DefaultOpen))
+                    {
+                        const FWorldSkyAtmosphereComponent PreAtmo = *AtmoPtr;
+                        FWorldSkyAtmosphereComponent Atmo = *AtmoPtr;
+                        bool bChanged = false;
+                        bool bActivated = false;
+                        bool bDeactivated = false;
+
+                        bChanged |= ImGui::Checkbox("Active##SkyAtmo", &Atmo.bActive);
+                        bActivated |= ImGui::IsItemActivated();
+                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
+
+                        bChanged |= ImGui::SliderFloat("Sky Luminance", &Atmo.SkyLuminanceFactor, 0.0f, 8.0f);
+                        bActivated |= ImGui::IsItemActivated();
+                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
+
+                        bChanged |= ImGui::SliderFloat("Sun Disc Intensity", &Atmo.SunDiscIntensity, 0.0f, 64.0f);
+                        bActivated |= ImGui::IsItemActivated();
+                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
+
+                        bChanged |= ImGui::SliderFloat("Mie Anisotropy", &Atmo.MieAnisotropy, -0.95f, 0.95f);
+                        bActivated |= ImGui::IsItemActivated();
+                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
+
+                        bChanged |= ImGui::DragFloat("Atmosphere Height (km)", &Atmo.AtmosphereHeightKm, 1.0f, 1.0f, 200.0f);
+                        bActivated |= ImGui::IsItemActivated();
+                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
+
+                        float Rayleigh[3] = {Atmo.RayleighScattering[0], Atmo.RayleighScattering[1], Atmo.RayleighScattering[2]};
+                        if (ImGui::DragFloat3("Rayleigh Scattering", Rayleigh, 0.0005f, 0.0f, 1.0f, "%.5f"))
+                        {
+                            Atmo.RayleighScattering = Math::Vector3f(Rayleigh[0], Rayleigh[1], Rayleigh[2]);
+                            bChanged = true;
+                        }
+                        bActivated |= ImGui::IsItemActivated();
+                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
+
+                        float Mie[3] = {Atmo.MieScattering[0], Atmo.MieScattering[1], Atmo.MieScattering[2]};
+                        if (ImGui::DragFloat3("Mie Scattering", Mie, 0.0005f, 0.0f, 1.0f, "%.5f"))
+                        {
+                            Atmo.MieScattering = Math::Vector3f(Mie[0], Mie[1], Mie[2]);
+                            bChanged = true;
+                        }
+                        bActivated |= ImGui::IsItemActivated();
+                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
+
+                        float Ground[3] = {Atmo.GroundAlbedo[0], Atmo.GroundAlbedo[1], Atmo.GroundAlbedo[2]};
+                        if (ImGui::ColorEdit3("Ground Albedo", Ground))
+                        {
+                            Atmo.GroundAlbedo = Math::Vector3f(Ground[0], Ground[1], Ground[2]);
+                            bChanged = true;
+                        }
+                        bActivated |= ImGui::IsItemActivated();
+                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
+
+                        if ((bActivated || bChanged) && !bEditingSkyAtmosphere)
+                        {
+                            bEditingSkyAtmosphere = true;
+                            SkyAtmosphereBeforeEdit = PreAtmo;
+                        }
+                        if (bChanged)
+                        {
+                            static_cast<void>(Session.SetEntitySkyAtmosphere(SelectedId, Atmo));
+                        }
+                        if (bEditingSkyAtmosphere && bDeactivated)
+                        {
+                            Session.RecordSkyAtmosphereChange(SelectedId, SkyAtmosphereBeforeEdit, Atmo);
+                            bEditingSkyAtmosphere = false;
+                        }
+                    }
+                }
+            }
+
+            // Sky Light (IBL)
+            if (const auto* SkyLights = World.GetSkyLightComponents())
+            {
+                if (const auto* SkyLightPtr = World.GetComponent(*SkyLights, Entity))
+                {
+                    if (ImGui::CollapsingHeader("Sky Light (IBL)", ImGuiTreeNodeFlags_DefaultOpen))
+                    {
+                        const FWorldSkyLightComponent PreSkyLight = *SkyLightPtr;
+                        FWorldSkyLightComponent SkyLight = *SkyLightPtr;
+                        bool bChanged = false;
+                        bool bActivated = false;
+                        bool bDeactivated = false;
+
+                        bChanged |= ImGui::Checkbox("Active##SkyLight", &SkyLight.bActive);
+                        bActivated |= ImGui::IsItemActivated();
+                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
+
+                        const char* ModeLabels[] = {"Capture Atmosphere", "Specified Color"};
+                        int ModeIndex = SkyLight.SourceMode == ESkyLightSourceMode::SpecifiedColor ? 1 : 0;
+                        if (ImGui::Combo("Source Mode", &ModeIndex, ModeLabels, 2))
+                        {
+                            SkyLight.SourceMode = ModeIndex == 1 ? ESkyLightSourceMode::SpecifiedColor : ESkyLightSourceMode::CaptureAtmosphere;
+                            bChanged = true;
+                            bDeactivated = true;
+                        }
+                        bActivated |= ImGui::IsItemActivated();
+                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
+
+                        float Tint[3] = {SkyLight.TintColor[0], SkyLight.TintColor[1], SkyLight.TintColor[2]};
+                        if (ImGui::ColorEdit3("Tint Color", Tint))
+                        {
+                            SkyLight.TintColor = Math::Vector3f(Tint[0], Tint[1], Tint[2]);
+                            bChanged = true;
+                        }
+                        bActivated |= ImGui::IsItemActivated();
+                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
+
+                        bChanged |= ImGui::SliderFloat("Intensity##SkyLight", &SkyLight.Intensity, 0.0f, 8.0f);
+                        bActivated |= ImGui::IsItemActivated();
+                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
+
+                        bChanged |= ImGui::SliderFloat("Lower Hemisphere", &SkyLight.LowerHemisphereLuminance, 0.0f, 1.0f);
+                        bActivated |= ImGui::IsItemActivated();
+                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
+
+                        if ((bActivated || bChanged) && !bEditingSkyLight)
+                        {
+                            bEditingSkyLight = true;
+                            SkyLightBeforeEdit = PreSkyLight;
+                        }
+                        if (bChanged)
+                        {
+                            static_cast<void>(Session.SetEntitySkyLight(SelectedId, SkyLight));
+                        }
+                        if (bEditingSkyLight && bDeactivated)
+                        {
+                            Session.RecordSkyLightChange(SelectedId, SkyLightBeforeEdit, SkyLight);
+                            bEditingSkyLight = false;
                         }
                     }
                 }
@@ -1644,6 +1801,10 @@ private:
     FWorldDirectionalLightComponent LightBeforeEdit;
     bool bEditingCamera = false;
     FWorldCameraComponent CameraBeforeEdit;
+    bool bEditingSkyAtmosphere = false;
+    FWorldSkyAtmosphereComponent SkyAtmosphereBeforeEdit;
+    bool bEditingSkyLight = false;
+    FWorldSkyLightComponent SkyLightBeforeEdit;
     bool bEditingMaterial = false;
     FMaterialPBRFactors MaterialBeforeEdit;
 

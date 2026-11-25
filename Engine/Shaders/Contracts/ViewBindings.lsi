@@ -14,11 +14,17 @@ struct FViewUniforms
     float4 ShadowWorldToLightRow1;
     float4 ShadowWorldToLightRow2;
     float4 ShadowWorldToLightRow3;
-    float4 ShadowParams; // x: DepthBias, yz: InvShadowResolution, w: ShadowEnabled
+    float4 ShadowParams;             // x: DepthBias, yz: InvShadowResolution, w: ShadowEnabled
+    float4 SkyLightTintAndIntensity; // xyz: Tint * Intensity, w: bSkyLightEnabled (1.0 or 0.0)
+    float4 IBLParams;                // x: MaxPrefilterMip, yzw: reserved
 };
 
 ConstantBuffer<FViewUniforms> ViewUniforms : register(b0, space0);
 Texture2D<float> ShadowDepthTexture : register(t1, space0);
 SamplerComparisonState ShadowCompareSampler : register(s2, space0);
+TextureCube IrradianceMap : register(t3, space0);
+TextureCube PrefilteredEnvMap : register(t4, space0);
+Texture2D<float2> BRDFLUT : register(t5, space0);
+SamplerState IBLSampler : register(s6, space0);
 
 #endif

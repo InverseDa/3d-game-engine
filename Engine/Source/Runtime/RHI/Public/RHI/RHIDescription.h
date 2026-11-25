@@ -50,6 +50,7 @@ struct FRHITextureDesc
     bool bIsDepthStencil = false;
     bool bIsShaderResource = false;
     bool bIsTransferDestination = false;
+    bool bIsCubeMap = false;
 };
 
 struct FRHISwapchainDesc
@@ -69,6 +70,7 @@ struct FRHITextureViewDesc
     uint32 ArraySlice = 0;
     uint32 MipLevels = 1;
     uint32 ArrayLayers = 1;
+    bool bIsCubeMap = false;
 };
 
 // ***********************************************************************************************

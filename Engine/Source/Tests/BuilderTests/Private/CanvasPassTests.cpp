@@ -1,5 +1,6 @@
 #include "Renderer/CanvasPass.h"
 #include "Renderer/OverlayPass.h"
+#include "Renderer/SkyPass.h"
 
 #include "Compile/RFGCompiledPlan.h"
 #include "Execute/RFGPassContext.h"
@@ -498,11 +499,132 @@ bool TestOverlayPassAndTopologyDefaults()
     return bPassed;
 }
 
+bool TestSkyPassAndRFG()
+{
+    FRHITextureDesc ColorDesc;
+    ColorDesc.Width = 640;
+    ColorDesc.Height = 360;
+    ColorDesc.Format = SceneColorFormat;
+    ColorDesc.bIsRenderTarget = true;
+    ColorDesc.bIsShaderResource = true;
+    FCanvasTestTexture ColorTex(ColorDesc);
+    FRHITextureViewDesc ColorViewDesc;
+    ColorViewDesc.Texture = &ColorTex;
+    ColorViewDesc.Format = SceneColorFormat;
+    FCanvasTestTextureView ColorView(ColorViewDesc);
+
+    FRHITextureDesc DepthDesc;
+    DepthDesc.Width = 640;
+    DepthDesc.Height = 360;
+    DepthDesc.Format = SceneDepthFormat;
+    DepthDesc.bIsDepthStencil = true;
+    FCanvasTestTexture DepthTex(DepthDesc);
+    FRHITextureViewDesc DepthViewDesc;
+    DepthViewDesc.Texture = &DepthTex;
+    DepthViewDesc.Format = SceneDepthFormat;
+    FCanvasTestTextureView DepthView(DepthViewDesc);
+
+    FRHIBindGroupLayoutDesc LayoutDesc;
+    LayoutDesc.SetIndex = ShaderBindings::SkySet;
+    LayoutDesc.Bindings.PushBack({ShaderBindings::SkyUniformsBinding, 1, ERHIBindGroupItemType::UniformBuffer, EShaderStage::Pixel});
+    FCanvasTestLayout SkyLayout(LayoutDesc);
+
+    FRHIBufferDesc UboDesc;
+    UboDesc.Size = sizeof(FSkyUniforms);
+    UboDesc.UsageFlag = static_cast<uint32>(EBufferUsageFlags::UniformBuffer);
+    FCanvasTestBuffer SkyUbo(UboDesc);
+
+    FRHIBindGroupDesc GroupDesc;
+    GroupDesc.Layout = &SkyLayout;
+    FRHIBindGroupItem UboItem;
+    UboItem.Binding = ShaderBindings::SkyUniformsBinding;
+    UboItem.Buffer = &SkyUbo;
+    UboItem.Range = sizeof(FSkyUniforms);
+    GroupDesc.Items.PushBack(UboItem);
+    FCanvasTestBindGroup SkyGroup(GroupDesc);
+
+    FRHIPipelineDesc_Graphics PipeDesc;
+    PipeDesc.RenderTargetCount = 1;
+    PipeDesc.RenderTargetFormats[0] = SceneColorFormat;
+    PipeDesc.DepthStencilFormat = SceneDepthFormat;
+    PipeDesc.DepthStencilState.bDepthTestEnable = true;
+    PipeDesc.DepthStencilState.bDepthWriteEnable = false;
+    PipeDesc.DepthStencilState.DepthFunc = ECompareFunction::LessEqual;
+    PipeDesc.BlendState.bEnable = false;
+    PipeDesc.BindGroupLayouts.PushBack(&SkyLayout);
+    FCanvasTestPipeline SkyPipe(PipeDesc);
+
+    FSkyPassResources Res;
+    Res.SceneColorTexture = &ColorTex;
+    Res.SceneColorView = &ColorView;
+    Res.SceneDepthTexture = &DepthTex;
+    Res.SceneDepthView = &DepthView;
+    Res.Pipeline = &SkyPipe;
+    Res.UniformBuffer = &SkyUbo;
+    Res.BindGroup = &SkyGroup;
+
+    bool bPassed = ExpectCanvas(FSkyPass::IsConfigurationValid(Res), "valid SkyPass resources pass preflight");
+
+    {
+        FSkyPass Pass(Res);
+        FCanvasRecordingCommandList CmdList;
+        FRFGPassRegistry PassRegistry;
+        FRFGRuntime Runtime;
+        FRFGInstance Graph;
+        Runtime.Initialize(&PassRegistry);
+        Graph.Initialize(&Runtime);
+
+        FRFGBuilder Builder = Graph.CreateBuilder();
+        FRenderGraphBuilderBridge Bridge(Builder);
+        const FRFGPassHandle Handle = Builder.AddPass(Pass.GetPassName(), Pass.GetPassName(), {}, ERFGPassFlags::None, Pass.GetQueueType());
+        FRenderPassSetupContext SetupCtx{};
+        SetupCtx.PassHandle = Handle;
+        SetupCtx.GraphBridge = &Bridge;
+        Pass.Setup(SetupCtx);
+        const FRFGResourceHandle OutHandle = Bridge.ImportTexture("SceneColor", &ColorTex, ERHIResourceState::Undefined);
+        Bridge.MarkOutput(OutHandle);
+        Builder.SetPassCallback(Handle, [&Pass](FRFGPassContext& Context) {
+            FRenderPassRecordContext RecCtx{};
+            RecCtx.PassContext = &Context;
+            Pass.Record(RecCtx);
+        });
+
+        const FRFGGraphSignature Signature = Builder.BuildSignature();
+        const FRFGCompileResult Compiled = Graph.Compile(Builder.GetRecordedGraph(), Signature);
+        FRFGExecutionContext ExecCtx;
+        ExecCtx.CommandList = &CmdList;
+        FRFGExecuteOptions Options;
+        Options.bSubmitImmediately = false;
+        Options.bWaitForCompletion = false;
+        const ERHIQueueSubmitResult Result = Graph.Execute(Compiled, Builder.GetRecordedGraph(), ExecCtx, Options);
+        Graph.Shutdown();
+        Runtime.Shutdown();
+
+        bPassed &= ExpectCanvas(Result == ERHIQueueSubmitResult::Success &&
+                                    CmdList.RenderPassCount == 1 && CmdList.EndRenderPassCount == 1 &&
+                                    CmdList.LastRenderPass.ColorAttachments[0].LoadOp == EAttachmentLoadOp::Load &&
+                                    CmdList.LastRenderPass.bHasDepthStencil &&
+                                    CmdList.LastRenderPass.DepthStencilAttachment.LoadOp == EAttachmentLoadOp::Load &&
+                                    CmdList.BoundPipeline == &SkyPipe &&
+                                    CmdList.NonIndexedDraws.Size() == 1 && CmdList.NonIndexedDraws[0] == 3,
+                                "SkyPass loads SceneColor/SceneDepth and draws a single far-plane fullscreen triangle");
+    }
+
+    // Reject depth-write enabled pipeline
+    PipeDesc.DepthStencilState.bDepthWriteEnable = true;
+    FCanvasTestPipeline BadDepthPipe(PipeDesc);
+    FSkyPassResources BadRes = Res;
+    BadRes.Pipeline = &BadDepthPipe;
+    bPassed &= ExpectCanvas(!FSkyPass::IsConfigurationValid(BadRes), "SkyPass rejects pipeline with depth writes enabled");
+
+    return bPassed;
+}
+
 } // namespace
 
 bool RunCanvasPassTests()
 {
-    return TestCanvasPassRecordingAndClipping() && TestLiveMaterialPBRUpdate() && TestOverlayPassAndTopologyDefaults();
+    return TestCanvasPassRecordingAndClipping() && TestLiveMaterialPBRUpdate() && TestOverlayPassAndTopologyDefaults() && TestSkyPassAndRFG();
 }
 
 } // namespace LE

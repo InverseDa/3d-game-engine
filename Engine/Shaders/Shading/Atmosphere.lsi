@@ -1,0 +1,169 @@
+#ifndef LE_SHADER_SHADING_ATMOSPHERE_LSI
+#define LE_SHADER_SHADING_ATMOSPHERE_LSI
+
+#include "../Common/Math.lsi"
+
+static const float LE_ATMO_PI = 3.14159265359;
+static const float LE_EARTH_RADIUS_KM = 6360.0;
+static const float LE_RAYLEIGH_SCALE_HEIGHT_KM = 8.0;
+static const float LE_MIE_SCALE_HEIGHT_KM = 1.2;
+
+float3 CubemapUVToDirection(uint FaceIndex, float2 UV)
+{
+    const float S = UV.x * 2.0 - 1.0;
+    const float T = UV.y * 2.0 - 1.0;
+    float3 Dir = float3(0.0, 0.0, 1.0);
+    if (FaceIndex == 0u)      Dir = float3( 1.0,  -T,  -S);
+    else if (FaceIndex == 1u) Dir = float3(-1.0,  -T,   S);
+    else if (FaceIndex == 2u) Dir = float3(   S, 1.0,   T);
+    else if (FaceIndex == 3u) Dir = float3(   S,-1.0,  -T);
+    else if (FaceIndex == 4u) Dir = float3(   S,  -T, 1.0);
+    else                      Dir = float3(  -S,  -T,-1.0);
+    return normalize(Dir);
+}
+
+float2 RaySphereIntersectAtmo(float3 Origin, float3 Dir, float Radius)
+{
+    const float B = dot(Origin, Dir);
+    const float C = dot(Origin, Origin) - Radius * Radius;
+    const float Disc = B * B - C;
+    if (Disc < 0.0)
+    {
+        return float2(1.0, -1.0);
+    }
+    const float SqrtDisc = sqrt(Disc);
+    return float2(-B - SqrtDisc, -B + SqrtDisc);
+}
+
+float PhaseRayleigh(float CosTheta)
+{
+    return (3.0 / (16.0 * LE_ATMO_PI)) * (1.0 + CosTheta * CosTheta);
+}
+
+float PhaseMieHG(float CosTheta, float G)
+{
+    const float G2 = G * G;
+    const float Denom = max(1.0 + G2 - 2.0 * G * CosTheta, 1e-4);
+    return (1.0 / (4.0 * LE_ATMO_PI)) * ((1.0 - G2) / (Denom * sqrt(Denom)));
+}
+
+float3 IntegrateSkyScattering(
+    float3 Dir,
+    float3 Sun,
+    float3 SunRadiance,
+    float3 RayleighCoeff,
+    float3 MieCoeff,
+    float MieAnisotropy,
+    float AtmoHeight,
+    float SunDiscIntensity,
+    bool bIncludeSunDisc)
+{
+    const float AtmoRadius = LE_EARTH_RADIUS_KM + AtmoHeight;
+    const float ScaleRatio = AtmoHeight / 60.0;
+    const float H_R = LE_RAYLEIGH_SCALE_HEIGHT_KM * ScaleRatio;
+    const float H_M = LE_MIE_SCALE_HEIGHT_KM * ScaleRatio;
+
+    const float3 Origin = float3(0.0, LE_EARTH_RADIUS_KM + 0.1, 0.0);
+    const float2 Hit = RaySphereIntersectAtmo(Origin, Dir, AtmoRadius);
+    const float RayLen = max(Hit.y, 0.0);
+    const int ViewSteps = 12;
+    const int SunSteps = 4;
+    const float StepLen = RayLen / float(ViewSteps);
+
+    const float CosTheta = dot(Dir, Sun);
+    const float PR = PhaseRayleigh(CosTheta);
+    const float PM = PhaseMieHG(CosTheta, clamp(MieAnisotropy, -0.95, 0.95));
+
+    float3 TotalR = float3(0.0, 0.0, 0.0);
+    float3 TotalM = float3(0.0, 0.0, 0.0);
+    float OptDepthR = 0.0;
+    float OptDepthM = 0.0;
+
+    for (int i = 0; i < ViewSteps; ++i)
+    {
+        const float T = (float(i) + 0.5) * StepLen;
+        const float3 SamplePos = Origin + Dir * T;
+        const float Altitude = max(length(SamplePos) - LE_EARTH_RADIUS_KM, 0.0);
+        const float DensityR = exp(-Altitude / max(H_R, 0.1)) * StepLen;
+        const float DensityM = exp(-Altitude / max(H_M, 0.05)) * StepLen;
+        OptDepthR += DensityR;
+        OptDepthM += DensityM;
+
+        const float2 SunHit = RaySphereIntersectAtmo(SamplePos, Sun, AtmoRadius);
+        const float SunRayLen = max(SunHit.y, 0.0);
+        const float SunStep = SunRayLen / float(SunSteps);
+        float SunOptR = 0.0;
+        float SunOptM = 0.0;
+        for (int j = 0; j < SunSteps; ++j)
+        {
+            const float3 SunSamplePos = SamplePos + Sun * ((float(j) + 0.5) * SunStep);
+            const float SunAlt = max(length(SunSamplePos) - LE_EARTH_RADIUS_KM, 0.0);
+            SunOptR += exp(-SunAlt / max(H_R, 0.1)) * SunStep;
+            SunOptM += exp(-SunAlt / max(H_M, 0.05)) * SunStep;
+        }
+
+        const float3 Tau = RayleighCoeff * (OptDepthR + SunOptR) + MieCoeff * 1.11 * (OptDepthM + SunOptM);
+        const float3 Transmittance = exp(-Tau);
+        TotalR += Transmittance * DensityR;
+        TotalM += Transmittance * DensityM;
+    }
+
+    const float3 SolarFlux = max(SunRadiance, float3(0.05, 0.05, 0.05)) * 9.0;
+    float3 SkyColor = SolarFlux * (TotalR * RayleighCoeff * PR + TotalM * MieCoeff * PM);
+
+    // Multi-scattering approximation: adds natural sky-blue horizon fill during daytime
+    // and warms smoothly when the sun drops near the horizon.
+    const float SunDaylight = saturate(Sun.y * 2.2 + 0.15);
+    const float HorizonFactor = pow(1.0 - saturate(Dir.y), 2.5);
+    const float3 MultiScatterSky = lerp(RayleighCoeff * 12.0, RayleighCoeff * 22.0 + MieCoeff * 8.0, HorizonFactor);
+    SkyColor += MultiScatterSky * SunDaylight * max(SunRadiance, float3(0.2, 0.2, 0.2));
+
+    if (bIncludeSunDisc && SunDiscIntensity > 0.0 && Sun.y > -0.05)
+    {
+        const float SunCosRadius = 0.99945; // ~1.9 degree artistic sun disc
+        const float DiscMask = smoothstep(SunCosRadius - 0.00055, SunCosRadius + 0.00015, CosTheta);
+        const float3 ViewTransmittance = exp(-(RayleighCoeff * OptDepthR + MieCoeff * 1.11 * OptDepthM));
+        SkyColor += SunRadiance * ViewTransmittance * (DiscMask * SunDiscIntensity);
+    }
+
+    return SkyColor;
+}
+
+float3 EvaluatePhysicalAtmosphere(
+    float3 ViewDir,
+    float3 SunDir,
+    float3 SunRadiance,
+    float3 RayleighCoeff,
+    float3 MieCoeff,
+    float3 GroundAlbedo,
+    float MieAnisotropy,
+    float AtmosphereHeightKm,
+    float SunDiscIntensity,
+    float SkyLuminanceFactor,
+    bool bIncludeSunDisc)
+{
+    const float3 Dir = normalize(ViewDir);
+    const float3 Sun = normalize(SunDir);
+    const float AtmoHeight = clamp(AtmosphereHeightKm, 1.0, 200.0);
+
+    // Clamp grazing rays slightly above horizon to avoid a dark/muddy single-scatter pinch at y == 0
+    const float3 SkyDir = normalize(float3(Dir.x, max(Dir.y, 0.025), Dir.z));
+    const float3 UpperSky = IntegrateSkyScattering(
+        SkyDir, Sun, SunRadiance, RayleighCoeff, MieCoeff, MieAnisotropy,
+        AtmoHeight, SunDiscIntensity, bIncludeSunDisc && Dir.y >= 0.0);
+
+    if (Dir.y >= 0.0)
+    {
+        return max(UpperSky * SkyLuminanceFactor, float3(0.0, 0.0, 0.0));
+    }
+
+    // Seamless aerial-perspective blend from the exact horizon color into lit ground below
+    const float SunElev = saturate(Sun.y * 2.0 + 0.10);
+    const float3 SkyAmbient = RayleighCoeff * 18.0 * SunElev;
+    const float3 GroundLit = GroundAlbedo * (SunRadiance * max(Sun.y, 0.05) * 0.55 + SkyAmbient * 0.45);
+    const float GroundFade = smoothstep(0.0, -0.22, Dir.y);
+    const float3 LowerColor = lerp(UpperSky, GroundLit, GroundFade);
+    return max(LowerColor * SkyLuminanceFactor, float3(0.0, 0.0, 0.0));
+}
+
+#endif

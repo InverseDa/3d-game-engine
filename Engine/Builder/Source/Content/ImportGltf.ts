@@ -46,7 +46,7 @@ type SceneEntity = {
     transform?: Transform;
     mesh?: { mesh: string; material: string; debugName: string; sortKey: string };
 };
-type SceneDocument = { version: 1 | 2; entities: SceneEntity[] };
+type SceneDocument = { version: 1 | 2 | 3; entities: SceneEntity[] };
 
 export type ImportGltfOptions = {
     assetImport: string;
@@ -100,8 +100,8 @@ function InspectSource(tool: string, root: string, manifest: ImportManifest): In
 }
 
 function CheckSceneReferences(seed: SceneDocument, manifest: ImportManifest, file: string): void {
-    if ((seed.version !== 1 && seed.version !== 2) || !Array.isArray(seed.entities)) {
-        throw new GltfImportError("invalid_preview_scene", "Expected a Scene v1 or v2 document.", { file });
+    if ((seed.version !== 1 && seed.version !== 2 && seed.version !== 3) || !Array.isArray(seed.entities)) {
+        throw new GltfImportError("invalid_preview_scene", "Expected a Scene v1, v2, or v3 document.", { file });
     }
     const kinds = new Map([...manifest.assets, ...(manifest.preview?.assets ?? [])].map(asset => [asset.id, asset.kind]));
     for (const entity of seed.entities) {

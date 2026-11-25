@@ -6,6 +6,8 @@
 #include "World/ComponentStorage.h"
 #include "World/DirectionalLight.h"
 #include "World/NativeGameplaySystem.h"
+#include "World/SkyAtmosphere.h"
+#include "World/SkyLight.h"
 #include "World/Transform.h"
 
 namespace LE
@@ -44,6 +46,27 @@ struct FWorldDirectionalLightComponent
     Math::Vector3f Direction{0.0f, 0.0f, -1.0f};
     Math::Vector3f Color{1.0f, 1.0f, 1.0f};
     float Intensity = 1.0f;
+    bool bActive = true;
+};
+
+struct FWorldSkyAtmosphereComponent
+{
+    Math::Vector3f RayleighScattering{0.005802f, 0.013558f, 0.033100f};
+    Math::Vector3f MieScattering{0.003996f, 0.003996f, 0.003996f};
+    Math::Vector3f GroundAlbedo{0.18f, 0.17f, 0.16f};
+    float MieAnisotropy = 0.80f;
+    float AtmosphereHeightKm = 60.0f;
+    float SunDiscIntensity = 18.0f;
+    float SkyLuminanceFactor = 1.0f;
+    bool bActive = true;
+};
+
+struct FWorldSkyLightComponent
+{
+    ESkyLightSourceMode SourceMode = ESkyLightSourceMode::CaptureAtmosphere;
+    Math::Vector3f TintColor{1.0f, 1.0f, 1.0f};
+    float Intensity = 1.0f;
+    float LowerHemisphereLuminance = 0.15f;
     bool bActive = true;
 };
 
@@ -131,6 +154,10 @@ public:
     const TComponentStorage<FWorldCameraComponent>* GetCameraComponents() const noexcept;
     TComponentStorage<FWorldDirectionalLightComponent>* GetDirectionalLightComponents() noexcept;
     const TComponentStorage<FWorldDirectionalLightComponent>* GetDirectionalLightComponents() const noexcept;
+    TComponentStorage<FWorldSkyAtmosphereComponent>* GetSkyAtmosphereComponents() noexcept;
+    const TComponentStorage<FWorldSkyAtmosphereComponent>* GetSkyAtmosphereComponents() const noexcept;
+    TComponentStorage<FWorldSkyLightComponent>* GetSkyLightComponents() noexcept;
+    const TComponentStorage<FWorldSkyLightComponent>* GetSkyLightComponents() const noexcept;
 
     template <typename T> bool AttachComponentStorage(TComponentStorage<T>& Storage) noexcept { return AttachStorage(Storage); }
 

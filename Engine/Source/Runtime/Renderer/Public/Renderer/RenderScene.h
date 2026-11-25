@@ -121,6 +121,33 @@ struct FRenderLightProxy : public FRenderPrimitive
     Math::Vector3f Radiance;
 };
 
+struct FRenderSkyAtmosphereProxy
+{
+    FRenderPrimitiveId PrimitiveId;
+    Math::Vector3f RayleighScattering{0.005802f, 0.013558f, 0.033100f};
+    Math::Vector3f MieScattering{0.003996f, 0.003996f, 0.003996f};
+    Math::Vector3f GroundAlbedo{0.18f, 0.17f, 0.16f};
+    float MieAnisotropy = 0.80f;
+    float AtmosphereHeightKm = 60.0f;
+    float SunDiscIntensity = 18.0f;
+    float SkyLuminanceFactor = 1.0f;
+};
+
+enum class ERenderSkyLightSourceMode : uint8
+{
+    CaptureAtmosphere = 0,
+    SpecifiedColor = 1,
+};
+
+struct FRenderSkyLightProxy
+{
+    FRenderPrimitiveId PrimitiveId;
+    ERenderSkyLightSourceMode SourceMode = ERenderSkyLightSourceMode::CaptureAtmosphere;
+    Math::Vector3f TintColor{1.0f, 1.0f, 1.0f};
+    float Intensity = 1.0f;
+    float LowerHemisphereLuminance = 0.15f;
+};
+
 struct FRenderCameraProxy : public FRenderPrimitive
 {
     FRenderCameraProxy() noexcept = default;
@@ -147,6 +174,10 @@ public:
         ShadowCasters.Clear();
         Lights.Clear();
         Cameras.Clear();
+        SkyAtmosphere = {};
+        bHasSkyAtmosphere = false;
+        SkyLight = {};
+        bHasSkyLight = false;
     }
 
     IAllocator& GetAllocator() const noexcept { return Meshes.GetAllocator(); }
@@ -156,6 +187,10 @@ public:
     LE::Array<FRenderShadowCaster> ShadowCasters;
     LE::Array<FRenderLightProxy> Lights;
     LE::Array<FRenderCameraProxy> Cameras;
+    FRenderSkyAtmosphereProxy SkyAtmosphere;
+    bool bHasSkyAtmosphere = false;
+    FRenderSkyLightProxy SkyLight;
+    bool bHasSkyLight = false;
 };
 
 } // namespace LE

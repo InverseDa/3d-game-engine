@@ -47,19 +47,28 @@ struct FDirectionalShadowFrame
     bool bDrawCasters = false;
 };
 
+struct FBasePassIBLSlotViews
+{
+    FRHITextureView* IrradianceView = nullptr;
+    FRHITextureView* PrefilteredView = nullptr;
+    FRHITextureView* BRDFLUTView = nullptr;
+    FRHISampler* IBLSampler = nullptr;
+};
+
 // Owns Set 0 per-view/frame uniforms (ViewProjection, CameraWorldPosition,
-// directional light and shadow receiver constants) plus per-slot shadow depth
-// maps and comparison sampler. Release after draining all submitted frame slots.
+// directional light, shadow receiver and IBL constants) plus per-slot shadow
+// depth maps and comparison sampler. Release after draining all submitted frame slots.
 class RENDERER_API FDirectionalShadowMaps final : public FNonCopyable
 {
 public:
     static constexpr uint32 Resolution = 1024;
 
     ~FDirectionalShadowMaps() noexcept;
-    bool Initialize(FRHIDevice& Device, FRHIShader* ShadowDepthVertex = nullptr) noexcept;
+    bool Initialize(FRHIDevice& Device, FRHIShader* ShadowDepthVertex = nullptr,
+                    const FBasePassIBLSlotViews* SlotIBLViews = nullptr) noexcept;
     void Shutdown() noexcept;
     FRHIBindGroupLayout* GetLayout() const noexcept { return Layout; }
-    bool PrepareFrame(uint32 SlotIndex, const FRenderScene& Scene, FDirectionalShadowFrame& Out) const noexcept;
+    bool PrepareFrame(uint32 SlotIndex, const FRenderScene& Scene, FDirectionalShadowFrame& Out, bool bIBLAvailable = true) const noexcept;
 
 private:
     struct FSlot
@@ -70,6 +79,11 @@ private:
 
     FRHIBindGroupLayout* Layout = nullptr;
     FRHISampler* Sampler = nullptr;
+    FRHISampler* FallbackIBLSampler = nullptr;
+    FRHITexture* FallbackIBLCube = nullptr;
+    FRHITextureView* FallbackIBLCubeView = nullptr;
+    FRHITexture* FallbackBRDFLUT = nullptr;
+    FRHITextureView* FallbackBRDFLUTView = nullptr;
     FRHIPipeline_Graphics* DepthPipeline = nullptr;
     FSlot Slots[FRenderFrameScheduler::FrameSlotCount];
 };

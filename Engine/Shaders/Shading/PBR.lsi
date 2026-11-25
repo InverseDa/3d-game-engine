@@ -58,4 +58,12 @@ float3 F_Schlick(float VdotH, float3 F0)
     return F0 + (1.0 - F0) * Pow5;
 }
 
+float3 F_SchlickRoughness(float NdotV, float3 F0, float Roughness)
+{
+    const float OneMinus = saturate(1.0 - NdotV);
+    const float Pow5 = OneMinus * OneMinus * OneMinus * OneMinus * OneMinus;
+    const float3 MaxReflect = max(float3(1.0 - Roughness, 1.0 - Roughness, 1.0 - Roughness), F0);
+    return F0 + (MaxReflect - F0) * Pow5;
+}
+
 #endif

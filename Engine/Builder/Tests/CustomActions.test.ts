@@ -69,6 +69,11 @@ Test("Demo shader actions stage each Vulkan shader and declare just its transiti
         CanvasPS: ["CanvasBindings.lsi", "ColorSpace.lsi"],
         OverlayVS: ["Math.lsi", "OverlayBindings.lsi"],
         OverlayPS: ["ColorSpace.lsi"],
+        SkyPassVS: [],
+        SkyPassPS: ["Atmosphere.lsi", "Math.lsi", "SkyBindings.lsi"],
+        SkyEnvBakePS: ["Atmosphere.lsi", "Math.lsi", "SkyBindings.lsi"],
+        IBLConvolvePS: ["Atmosphere.lsi", "Math.lsi"],
+        BRDFLUTPS: [],
     };
     for (const BuildTarget of [
         { Platform: Platform.Win64, Optimization: Optimization.Debug, TargetType: TargetType.Game },
@@ -78,7 +83,7 @@ Test("Demo shader actions stage each Vulkan shader and declare just its transiti
         const Configuration = CreateModuleConfiguration();
         new DemoApplicationBuild().Configure(BuildTarget, Configuration);
         const Actions = Configuration.CustomActions.filter((Action) => Action.Id.startsWith("CompileShader_"));
-        Assert.equal(Actions.length, 9);
+        Assert.equal(Actions.length, 14);
         for (const [Name, Includes] of Object.entries(Expected)) {
             const Action = Actions.find((Candidate) => Candidate.Id === `CompileShader_${Name}`);
             Assert.ok(Action);

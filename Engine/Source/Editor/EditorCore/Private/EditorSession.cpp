@@ -5,6 +5,8 @@
 #include "Math/MathUtility.h"
 #include "Renderer/RenderFrameScheduler.h"
 #include "Renderer/SceneRenderer.h"
+#include "World/SkyAtmosphere.h"
+#include "World/SkyLight.h"
 
 #include <cmath>
 #include <cstdlib>
@@ -729,6 +731,91 @@ bool FEditorSession::SetEntityCamera(FSceneEntityId Id, const FWorldCameraCompon
     return true;
 }
 
+bool FEditorSession::SetEntitySkyAtmosphere(FSceneEntityId Id, const FWorldSkyAtmosphereComponent& Atmosphere) noexcept
+{
+    if (!Scene || !Id.IsValid() ||
+        ValidateSkyAtmosphereParameters(Atmosphere.RayleighScattering, Atmosphere.MieScattering, Atmosphere.GroundAlbedo,
+                                        Atmosphere.MieAnisotropy, Atmosphere.AtmosphereHeightKm,
+                                        Atmosphere.SunDiscIntensity, Atmosphere.SkyLuminanceFactor) != ESkyAtmosphereParameterError::None)
+    {
+        return false;
+    }
+    FEntity Entity;
+    if (!Scene->TryFindEntity(Id, Entity))
+    {
+        return false;
+    }
+    FWorld& World = Scene->GetWorld();
+    auto* Storage = World.GetSkyAtmosphereComponents();
+    if (Storage == nullptr)
+    {
+        return false;
+    }
+    auto* Existing = World.GetComponent(*Storage, Entity);
+    if (Existing == nullptr)
+    {
+        return false;
+    }
+    if (Atmosphere.bActive)
+    {
+        const auto Entities = Storage->GetEntities();
+        const auto Comps = Storage->GetComponents();
+        for (std::size_t Index = 0; Index < Comps.Size(); ++Index)
+        {
+            if (Entities[Index] != Entity && World.IsAlive(Entities[Index]) && Comps[Index].bActive)
+            {
+                LE_LOG(LogEditor, Warn, "Cannot activate SkyAtmosphere: another SkyAtmosphere is already active in the scene.");
+                return false;
+            }
+        }
+    }
+    *Existing = Atmosphere;
+    bSceneDirty = true;
+    return true;
+}
+
+bool FEditorSession::SetEntitySkyLight(FSceneEntityId Id, const FWorldSkyLightComponent& SkyLight) noexcept
+{
+    if (!Scene || !Id.IsValid() ||
+        ValidateSkyLightParameters(SkyLight.SourceMode, SkyLight.TintColor, SkyLight.Intensity,
+                                   SkyLight.LowerHemisphereLuminance) != ESkyLightParameterError::None)
+    {
+        return false;
+    }
+    FEntity Entity;
+    if (!Scene->TryFindEntity(Id, Entity))
+    {
+        return false;
+    }
+    FWorld& World = Scene->GetWorld();
+    auto* Storage = World.GetSkyLightComponents();
+    if (Storage == nullptr)
+    {
+        return false;
+    }
+    auto* Existing = World.GetComponent(*Storage, Entity);
+    if (Existing == nullptr)
+    {
+        return false;
+    }
+    if (SkyLight.bActive)
+    {
+        const auto Entities = Storage->GetEntities();
+        const auto Comps = Storage->GetComponents();
+        for (std::size_t Index = 0; Index < Comps.Size(); ++Index)
+        {
+            if (Entities[Index] != Entity && World.IsAlive(Entities[Index]) && Comps[Index].bActive)
+            {
+                LE_LOG(LogEditor, Warn, "Cannot activate SkyLight: another SkyLight is already active in the scene.");
+                return false;
+            }
+        }
+    }
+    *Existing = SkyLight;
+    bSceneDirty = true;
+    return true;
+}
+
 bool FEditorSession::TryGetEntityMaterialView(FSceneEntityId Id, FEditorMaterialView& OutView) const noexcept
 {
     OutView = {};
@@ -878,6 +965,57 @@ void FEditorSession::RecordCameraChange(const FSceneEntityId Id, const FWorldCam
     CommandHistory.Push(std::move(Cmd));
 }
 
+void FEditorSession::RecordSkyAtmosphereChange(const FSceneEntityId Id, const FWorldSkyAtmosphereComponent& Before,
+                                               const FWorldSkyAtmosphereComponent& After) noexcept
+{
+    if (!Id.IsValid())
+    {
+        return;
+    }
+    if (Before.RayleighScattering == After.RayleighScattering &&
+        Before.MieScattering == After.MieScattering &&
+        Before.GroundAlbedo == After.GroundAlbedo &&
+        Before.MieAnisotropy == After.MieAnisotropy &&
+        Before.AtmosphereHeightKm == After.AtmosphereHeightKm &&
+        Before.SunDiscIntensity == After.SunDiscIntensity &&
+        Before.SkyLuminanceFactor == After.SkyLuminanceFactor &&
+        Before.bActive == After.bActive)
+    {
+        return;
+    }
+    FEditorUndoCommand Cmd;
+    Cmd.Kind = EEditorCommandKind::SkyAtmosphere;
+    static_cast<void>(Cmd.Description.TryAssign("Edit Sky Atmosphere"));
+    Cmd.EntityId = Id;
+    Cmd.BeforeSkyAtmosphere = Before;
+    Cmd.AfterSkyAtmosphere = After;
+    CommandHistory.Push(std::move(Cmd));
+}
+
+void FEditorSession::RecordSkyLightChange(const FSceneEntityId Id, const FWorldSkyLightComponent& Before,
+                                          const FWorldSkyLightComponent& After) noexcept
+{
+    if (!Id.IsValid())
+    {
+        return;
+    }
+    if (Before.SourceMode == After.SourceMode &&
+        Before.TintColor == After.TintColor &&
+        Before.Intensity == After.Intensity &&
+        Before.LowerHemisphereLuminance == After.LowerHemisphereLuminance &&
+        Before.bActive == After.bActive)
+    {
+        return;
+    }
+    FEditorUndoCommand Cmd;
+    Cmd.Kind = EEditorCommandKind::SkyLight;
+    static_cast<void>(Cmd.Description.TryAssign("Edit Sky Light"));
+    Cmd.EntityId = Id;
+    Cmd.BeforeSkyLight = Before;
+    Cmd.AfterSkyLight = After;
+    CommandHistory.Push(std::move(Cmd));
+}
+
 void FEditorSession::RecordMaterialPBRChange(const FSceneEntityId Id, const FMaterialPBRFactors& Before,
                                              const FMaterialPBRFactors& After, const StringView Description) noexcept
 {
@@ -937,6 +1075,14 @@ bool FEditorSession::Undo(FRenderFrameScheduler* Scheduler) noexcept
         bApplied = UpdateEntityMaterialPBRFactors(Cmd->EntityId, Cmd->BeforePBR, Scheduler);
         if (bApplied) SelectEntity(Cmd->EntityId);
         break;
+    case EEditorCommandKind::SkyAtmosphere:
+        bApplied = SetEntitySkyAtmosphere(Cmd->EntityId, Cmd->BeforeSkyAtmosphere);
+        if (bApplied) SelectEntity(Cmd->EntityId);
+        break;
+    case EEditorCommandKind::SkyLight:
+        bApplied = SetEntitySkyLight(Cmd->EntityId, Cmd->BeforeSkyLight);
+        if (bApplied) SelectEntity(Cmd->EntityId);
+        break;
     }
     if (bApplied)
     {
@@ -980,6 +1126,14 @@ bool FEditorSession::Redo(FRenderFrameScheduler* Scheduler) noexcept
         break;
     case EEditorCommandKind::MaterialPBR:
         bApplied = UpdateEntityMaterialPBRFactors(Cmd->EntityId, Cmd->AfterPBR, Scheduler);
+        if (bApplied) SelectEntity(Cmd->EntityId);
+        break;
+    case EEditorCommandKind::SkyAtmosphere:
+        bApplied = SetEntitySkyAtmosphere(Cmd->EntityId, Cmd->AfterSkyAtmosphere);
+        if (bApplied) SelectEntity(Cmd->EntityId);
+        break;
+    case EEditorCommandKind::SkyLight:
+        bApplied = SetEntitySkyLight(Cmd->EntityId, Cmd->AfterSkyLight);
         if (bApplied) SelectEntity(Cmd->EntityId);
         break;
     }
@@ -1445,6 +1599,22 @@ bool FEditorSession::CaptureEntitySnapshot(const FSceneEntityId Id, FEditorEntit
             OutSnapshot.DirectionalLight = *Comp;
         }
     }
+    if (const auto* SkyAtmos = World.GetSkyAtmosphereComponents())
+    {
+        if (const auto* Comp = World.GetComponent(*SkyAtmos, Entity))
+        {
+            OutSnapshot.bHasSkyAtmosphere = true;
+            OutSnapshot.SkyAtmosphere = *Comp;
+        }
+    }
+    if (const auto* SkyLights = World.GetSkyLightComponents())
+    {
+        if (const auto* Comp = World.GetComponent(*SkyLights, Entity))
+        {
+            OutSnapshot.bHasSkyLight = true;
+            OutSnapshot.SkyLight = *Comp;
+        }
+    }
     return true;
 }
 
@@ -1487,6 +1657,14 @@ bool FEditorSession::RestoreEntitySnapshot(const FEditorEntitySnapshot& Snapshot
     if (Snapshot.bHasDirectionalLight && World.GetDirectionalLightComponents() != nullptr)
     {
         static_cast<void>(World.TryAddComponent(*World.GetDirectionalLightComponents(), Entity, Snapshot.DirectionalLight));
+    }
+    if (Snapshot.bHasSkyAtmosphere && World.GetSkyAtmosphereComponents() != nullptr)
+    {
+        static_cast<void>(World.TryAddComponent(*World.GetSkyAtmosphereComponents(), Entity, Snapshot.SkyAtmosphere));
+    }
+    if (Snapshot.bHasSkyLight && World.GetSkyLightComponents() != nullptr)
+    {
+        static_cast<void>(World.TryAddComponent(*World.GetSkyLightComponents(), Entity, Snapshot.SkyLight));
     }
     SelectedEntity = Snapshot.Id;
     bSceneDirty = true;

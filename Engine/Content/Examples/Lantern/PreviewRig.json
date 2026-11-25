@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "entities": [
     {
       "id": "0694e55a-83ec-48fe-848b-b73a76ff0201",
@@ -40,6 +40,39 @@
         "direction": [-0.95, -1.35, -0.65],
         "color": [1, 0.98, 0.94],
         "intensity": 1.55,
+        "active": true
+      }
+    },
+    {
+      "id": "0694e55a-83ec-48fe-848b-b73a76ff0205",
+      "transform": {
+        "translation": [-2, 3.2, 0],
+        "rotation": [0, 0, 0, 1],
+        "scale": [1, 1, 1]
+      },
+      "skyAtmosphere": {
+        "rayleighScattering": [0.005802, 0.013558, 0.0331],
+        "mieScattering": [0.003996, 0.003996, 0.003996],
+        "groundAlbedo": [0.18, 0.17, 0.16],
+        "mieAnisotropy": 0.8,
+        "atmosphereHeightKm": 60,
+        "sunDiscIntensity": 18,
+        "skyLuminanceFactor": 1,
+        "active": true
+      }
+    },
+    {
+      "id": "0694e55a-83ec-48fe-848b-b73a76ff0206",
+      "transform": {
+        "translation": [2, 3.2, 0],
+        "rotation": [0, 0, 0, 1],
+        "scale": [1, 1, 1]
+      },
+      "skyLight": {
+        "sourceMode": "captureAtmosphere",
+        "tintColor": [1, 1, 1],
+        "intensity": 1,
+        "lowerHemisphereLuminance": 0.15,
         "active": true
       }
     }

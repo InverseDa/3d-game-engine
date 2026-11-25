@@ -4,13 +4,17 @@
 #include "Execute/RFGPassContext.h"
 #include "RHI/RHIBindGroup.h"
 #include "RHI/RHIBuffer.h"
+#include "RHI/RHICommandAllocator.h"
 #include "RHI/RHICommandList.h"
 #include "RHI/RHIDevice.h"
+#include "RHI/RHIQueue.h"
 #include "RHI/RHISampler.h"
+#include "RHI/RHISyncPrimitives.h"
 #include "RHI/RHITexture.h"
 #include "Renderer/RenderAssetProvider.h"
 #include "Renderer/RenderGraphBuilderBridge.h"
 #include "Renderer/ShaderContracts.h"
+#include "Renderer/SkyPass.h"
 
 #include <cmath>
 #include <cstring>
@@ -89,6 +93,69 @@ bool ValidateDirectionalLight(const FRenderLightProxy& Light) noexcept
     return true;
 }
 
+bool TransitionFallbackIBLTextures(FRHIDevice& Device, FRHITexture* const FallbackCube, FRHITexture* const FallbackLUT) noexcept
+{
+    FRHIQueue* const Queue = Device.GetGraphicsQueue();
+    if (Queue == nullptr)
+    {
+        return true;
+    }
+    FRHICommandAllocator* const Allocator = Device.CreateCommandAllocator(EQueueType::Graphics);
+    FRHICommandList* const CmdList = Allocator != nullptr ? Device.CreateCommandList(Allocator) : nullptr;
+    FRHIFence* const Fence = Device.CreateFence(false);
+    if (Allocator == nullptr || CmdList == nullptr || Fence == nullptr)
+    {
+        RHI::DestroyResource(Fence);
+        RHI::DestroyResource(CmdList);
+        RHI::DestroyResource(Allocator);
+        return false;
+    }
+
+    CmdList->Begin();
+    FRHIBarrierBatch Batch;
+    if (FallbackCube != nullptr)
+    {
+        FRHITextureBarrierDesc CubeBarrier;
+        CubeBarrier.Texture = FallbackCube;
+        CubeBarrier.BeforeState = ERHIResourceState::Undefined;
+        CubeBarrier.AfterState = ERHIResourceState::ShaderResource;
+        CubeBarrier.AfterShaderStage = EShaderStage::Pixel;
+        CubeBarrier.BaseMipLevel = 0;
+        CubeBarrier.MipCount = FallbackCube->GetDesc().MipLevels;
+        CubeBarrier.BaseArrayLayer = 0;
+        CubeBarrier.LayerCount = FallbackCube->GetDesc().ArrayLayers;
+        Batch.TextureBarriers.PushBack(CubeBarrier);
+    }
+    if (FallbackLUT != nullptr)
+    {
+        FRHITextureBarrierDesc LutBarrier;
+        LutBarrier.Texture = FallbackLUT;
+        LutBarrier.BeforeState = ERHIResourceState::Undefined;
+        LutBarrier.AfterState = ERHIResourceState::ShaderResource;
+        LutBarrier.AfterShaderStage = EShaderStage::Pixel;
+        LutBarrier.BaseMipLevel = 0;
+        LutBarrier.MipCount = FallbackLUT->GetDesc().MipLevels;
+        LutBarrier.BaseArrayLayer = 0;
+        LutBarrier.LayerCount = FallbackLUT->GetDesc().ArrayLayers;
+        Batch.TextureBarriers.PushBack(LutBarrier);
+    }
+    CmdList->ResourceBarriers(Batch);
+    CmdList->End();
+
+    FRHISubmitInfo Submit;
+    Submit.CmdList = CmdList;
+    Submit.FenceToSignal = Fence;
+    const bool bSubmitted = Queue->Submit(Submit) == ERHIQueueSubmitResult::Success;
+    if (bSubmitted)
+    {
+        Fence->Wait();
+    }
+    RHI::DestroyResource(Fence);
+    RHI::DestroyResource(CmdList);
+    RHI::DestroyResource(Allocator);
+    return bSubmitted;
+}
+
 } // namespace
 
 FDirectionalShadowMaps::~FDirectionalShadowMaps() noexcept
@@ -96,7 +163,8 @@ FDirectionalShadowMaps::~FDirectionalShadowMaps() noexcept
     Shutdown();
 }
 
-bool FDirectionalShadowMaps::Initialize(FRHIDevice& Device, FRHIShader* ShadowDepthVertex) noexcept
+bool FDirectionalShadowMaps::Initialize(FRHIDevice& Device, FRHIShader* ShadowDepthVertex,
+                                        const FBasePassIBLSlotViews* const SlotIBLViews) noexcept
 {
     if (Layout != nullptr)
     {
@@ -108,7 +176,68 @@ bool FDirectionalShadowMaps::Initialize(FRHIDevice& Device, FRHIShader* ShadowDe
     LayoutDesc.Bindings.PushBack({ShaderBindings::ViewUniformsBinding, 1, ERHIBindGroupItemType::UniformBuffer, EShaderStage::Vertex | EShaderStage::Pixel});
     LayoutDesc.Bindings.PushBack({ShaderBindings::ShadowDepthBinding, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel});
     LayoutDesc.Bindings.PushBack({ShaderBindings::ShadowSamplerBinding, 1, ERHIBindGroupItemType::Sampler, EShaderStage::Pixel});
+    LayoutDesc.Bindings.PushBack({ShaderBindings::IBLIrradianceBinding, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel});
+    LayoutDesc.Bindings.PushBack({ShaderBindings::IBLPrefilteredBinding, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel});
+    LayoutDesc.Bindings.PushBack({ShaderBindings::IBLBRDFLUTBinding, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel});
+    LayoutDesc.Bindings.PushBack({ShaderBindings::IBLSamplerBinding, 1, ERHIBindGroupItemType::Sampler, EShaderStage::Pixel});
     Layout = Device.CreateBindGroupLayout(LayoutDesc);
+
+    if (SlotIBLViews == nullptr)
+    {
+        // Create fallback IBL sampler BEFORE ShadowSampler so Device.LastSamplerDesc remains the shadow PCF sampler.
+        FRHISamplerDesc IblSamplerDesc;
+        IblSamplerDesc.Name = "FallbackIBLSampler";
+        IblSamplerDesc.MinFilter = ESamplerFilter::Linear;
+        IblSamplerDesc.MagFilter = ESamplerFilter::Linear;
+        IblSamplerDesc.MipmapMode = ESamplerMipmapMode::Linear;
+        IblSamplerDesc.AddressU = ESamplerAddressMode::ClampToEdge;
+        IblSamplerDesc.AddressV = ESamplerAddressMode::ClampToEdge;
+        IblSamplerDesc.AddressW = ESamplerAddressMode::ClampToEdge;
+        FallbackIBLSampler = Device.CreateSampler(IblSamplerDesc);
+
+        FRHITextureDesc CubeDesc;
+        CubeDesc.Name = "FallbackIBLCube";
+        CubeDesc.Width = 1;
+        CubeDesc.Height = 1;
+        CubeDesc.MipLevels = 1;
+        CubeDesc.ArrayLayers = 6;
+        CubeDesc.Format = SceneColorFormat;
+        CubeDesc.bIsShaderResource = true;
+        CubeDesc.bIsCubeMap = true;
+        FallbackIBLCube = Device.CreateTexture(CubeDesc);
+        if (FallbackIBLCube != nullptr)
+        {
+            FRHITextureViewDesc CubeViewDesc;
+            CubeViewDesc.Texture = FallbackIBLCube;
+            CubeViewDesc.Format = SceneColorFormat;
+            CubeViewDesc.MipLevels = 1;
+            CubeViewDesc.ArrayLayers = 6;
+            CubeViewDesc.bIsCubeMap = true;
+            FallbackIBLCubeView = Device.CreateTextureView(CubeViewDesc);
+        }
+
+        FRHITextureDesc LutDesc;
+        LutDesc.Name = "FallbackBRDFLUT";
+        LutDesc.Width = 1;
+        LutDesc.Height = 1;
+        LutDesc.Format = EPixelFormat::R16G16_FLOAT;
+        LutDesc.bIsShaderResource = true;
+        FallbackBRDFLUT = Device.CreateTexture(LutDesc);
+        if (FallbackBRDFLUT != nullptr)
+        {
+            FRHITextureViewDesc LutViewDesc;
+            LutViewDesc.Texture = FallbackBRDFLUT;
+            LutViewDesc.Format = EPixelFormat::R16G16_FLOAT;
+            FallbackBRDFLUTView = Device.CreateTextureView(LutViewDesc);
+        }
+
+        if (FallbackIBLSampler == nullptr || FallbackIBLCubeView == nullptr || FallbackBRDFLUTView == nullptr ||
+            !TransitionFallbackIBLTextures(Device, FallbackIBLCube, FallbackBRDFLUT))
+        {
+            Shutdown();
+            return false;
+        }
+    }
 
     FRHISamplerDesc SamplerDesc;
     SamplerDesc.Name = "ShadowDepthComparePCF";
@@ -150,8 +279,9 @@ bool FDirectionalShadowMaps::Initialize(FRHIDevice& Device, FRHIShader* ShadowDe
         }
     }
 
-    for (FSlot& Slot : Slots)
+    for (uint32 SlotIndex = 0; SlotIndex < FRenderFrameScheduler::FrameSlotCount; ++SlotIndex)
     {
+        FSlot& Slot = Slots[SlotIndex];
         FRHITextureDesc TextureDesc;
         TextureDesc.Name = "DirectionalShadowDepth";
         TextureDesc.Width = Resolution;
@@ -183,6 +313,17 @@ bool FDirectionalShadowMaps::Initialize(FRHIDevice& Device, FRHIShader* ShadowDe
             return false;
         }
 
+        const FBasePassIBLSlotViews SlotIBL =
+            SlotIBLViews != nullptr
+                ? SlotIBLViews[SlotIndex]
+                : FBasePassIBLSlotViews{FallbackIBLCubeView, FallbackIBLCubeView, FallbackBRDFLUTView, FallbackIBLSampler};
+        if (SlotIBL.IrradianceView == nullptr || SlotIBL.PrefilteredView == nullptr ||
+            SlotIBL.BRDFLUTView == nullptr || SlotIBL.IBLSampler == nullptr)
+        {
+            Shutdown();
+            return false;
+        }
+
         FRHIBindGroupDesc GroupDesc;
         GroupDesc.Name = "BasePassSlotView";
         GroupDesc.Layout = Layout;
@@ -196,6 +337,18 @@ bool FDirectionalShadowMaps::Initialize(FRHIDevice& Device, FRHIShader* ShadowDe
         auto& SamplerItem = GroupDesc.Items.EmplaceBack();
         SamplerItem.Binding = ShaderBindings::ShadowSamplerBinding;
         SamplerItem.Sampler = Sampler;
+        auto& IrradianceItem = GroupDesc.Items.EmplaceBack();
+        IrradianceItem.Binding = ShaderBindings::IBLIrradianceBinding;
+        IrradianceItem.TextureView = SlotIBL.IrradianceView;
+        auto& PrefilterItem = GroupDesc.Items.EmplaceBack();
+        PrefilterItem.Binding = ShaderBindings::IBLPrefilteredBinding;
+        PrefilterItem.TextureView = SlotIBL.PrefilteredView;
+        auto& LutItem = GroupDesc.Items.EmplaceBack();
+        LutItem.Binding = ShaderBindings::IBLBRDFLUTBinding;
+        LutItem.TextureView = SlotIBL.BRDFLUTView;
+        auto& IblSamplerItem = GroupDesc.Items.EmplaceBack();
+        IblSamplerItem.Binding = ShaderBindings::IBLSamplerBinding;
+        IblSamplerItem.Sampler = SlotIBL.IBLSampler;
         Slot.View.BindGroup = Device.CreateBindGroup(GroupDesc);
         if (Slot.View.BindGroup == nullptr)
         {
@@ -217,14 +370,25 @@ void FDirectionalShadowMaps::Shutdown() noexcept
         Slot = {};
     }
     RHI::DestroyResource(DepthPipeline);
+    RHI::DestroyResource(FallbackBRDFLUTView);
+    RHI::DestroyResource(FallbackBRDFLUT);
+    RHI::DestroyResource(FallbackIBLCubeView);
+    RHI::DestroyResource(FallbackIBLCube);
+    RHI::DestroyResource(FallbackIBLSampler);
     RHI::DestroyResource(Sampler);
     RHI::DestroyResource(Layout);
     DepthPipeline = nullptr;
+    FallbackBRDFLUTView = nullptr;
+    FallbackBRDFLUT = nullptr;
+    FallbackIBLCubeView = nullptr;
+    FallbackIBLCube = nullptr;
+    FallbackIBLSampler = nullptr;
     Sampler = nullptr;
     Layout = nullptr;
 }
 
-bool FDirectionalShadowMaps::PrepareFrame(const uint32 SlotIndex, const FRenderScene& Scene, FDirectionalShadowFrame& Out) const noexcept
+bool FDirectionalShadowMaps::PrepareFrame(const uint32 SlotIndex, const FRenderScene& Scene, FDirectionalShadowFrame& Out,
+                                          const bool bIBLAvailable) const noexcept
 {
     if (Layout == nullptr || SlotIndex >= FRenderFrameScheduler::FrameSlotCount || Scene.Cameras.Size() != 1 || Scene.Lights.Size() > 1)
     {
@@ -254,6 +418,26 @@ bool FDirectionalShadowMaps::PrepareFrame(const uint32 SlotIndex, const FRenderS
             const float InvResolution = 1.0f / static_cast<float>(Resolution);
             Uniforms.ShadowParams = Math::Vector4f(ShadowDepthBias, InvResolution, InvResolution, 1.0f);
             Candidate.bDrawCasters = true;
+        }
+    }
+
+    if (Scene.bHasSkyLight && bIBLAvailable)
+    {
+        const FRenderSkyLightProxy& SkyLight = Scene.SkyLight;
+        const float Intensity = SkyLight.Intensity;
+        if (Math::IsFinite(Intensity) && Intensity >= 0.0f &&
+            Math::IsFinite(SkyLight.TintColor[0]) && SkyLight.TintColor[0] >= 0.0f &&
+            Math::IsFinite(SkyLight.TintColor[1]) && SkyLight.TintColor[1] >= 0.0f &&
+            Math::IsFinite(SkyLight.TintColor[2]) && SkyLight.TintColor[2] >= 0.0f)
+        {
+            Uniforms.SkyLightTintAndIntensity = Math::Vector4f(
+                SkyLight.TintColor[0] * Intensity,
+                SkyLight.TintColor[1] * Intensity,
+                SkyLight.TintColor[2] * Intensity,
+                1.0f);
+            Uniforms.IBLParams = Math::Vector4f(
+                static_cast<float>(FSkyEnvironmentBaker::PrefilterMipCount - 1u),
+                0.0f, 0.0f, 0.0f);
         }
     }
 

@@ -1,0 +1,114 @@
+#include "../Common/Math.lsi"
+#include "../Shading/Atmosphere.lsi"
+
+TextureCube SourceEnvMap : register(t0, space0);
+SamplerState SourceEnvSampler : register(s1, space0);
+
+struct FIBLConvolveConstants
+{
+    uint FaceIndex;
+    uint Mode; // 0: Diffuse Irradiance, 1: GGX Prefiltered Specular
+    float Roughness;
+    uint SampleCount;
+};
+
+[[vk::push_constant]] ConstantBuffer<FIBLConvolveConstants> ConvolveConstants;
+
+struct PSInput
+{
+    [[vk::location(0)]] float2 UV : TEXCOORD0;
+};
+
+float RadicalInverse_VdC(uint Bits)
+{
+    Bits = (Bits << 16u) | (Bits >> 16u);
+    Bits = ((Bits & 0x55555555u) << 1u) | ((Bits & 0xAAAAAAAAu) >> 1u);
+    Bits = ((Bits & 0x33333333u) << 2u) | ((Bits & 0xCCCCCCCCu) >> 2u);
+    Bits = ((Bits & 0x0F0F0F0Fu) << 4u) | ((Bits & 0xF0F0F0F0u) >> 4u);
+    Bits = ((Bits & 0x00FF00FFu) << 8u) | ((Bits & 0xFF00FF00u) >> 8u);
+    return float(Bits) * 2.3283064365386963e-10;
+}
+
+float2 Hammersley(uint i, uint N)
+{
+    return float2(float(i) / float(N), RadicalInverse_VdC(i));
+}
+
+float3 ImportanceSampleGGX(float2 Xi, float3 N, float Roughness)
+{
+    const float A = Roughness * Roughness;
+    const float Phi = 2.0 * LE_ATMO_PI * Xi.x;
+    const float CosTheta = sqrt((1.0 - Xi.y) / max(1.0 + (A * A - 1.0) * Xi.y, 1e-6));
+    const float SinTheta = sqrt(saturate(1.0 - CosTheta * CosTheta));
+
+    const float3 H = float3(cos(Phi) * SinTheta, sin(Phi) * SinTheta, CosTheta);
+    const float3 Up = abs(N.z) < 0.999 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0);
+    const float3 Tangent = normalize(cross(Up, N));
+    const float3 Bitangent = cross(N, Tangent);
+    return normalize(Tangent * H.x + Bitangent * H.y + N * H.z);
+}
+
+float4 MainPS(PSInput Input) : SV_Target0
+{
+    const float3 N = CubemapUVToDirection(ConvolveConstants.FaceIndex, Input.UV);
+
+    if (ConvolveConstants.Mode == 0u)
+    {
+        // Cosine-weighted hemisphere convolution for diffuse irradiance
+        const float3 Up = abs(N.y) < 0.999 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+        const float3 Right = normalize(cross(Up, N));
+        const float3 LocalUp = cross(N, Right);
+
+        float3 Irradiance = float3(0.0, 0.0, 0.0);
+        const float DeltaPhi = (2.0 * LE_ATMO_PI) / 32.0;
+        const float DeltaTheta = (0.5 * LE_ATMO_PI) / 12.0;
+        float Samples = 0.0;
+
+        for (uint p = 0u; p < 32u; ++p)
+        {
+            const float Phi = (float(p) + 0.5) * DeltaPhi;
+            const float CosPhi = cos(Phi);
+            const float SinPhi = sin(Phi);
+            for (uint t = 0u; t < 12u; ++t)
+            {
+                const float Theta = (float(t) + 0.5) * DeltaTheta;
+                const float SinTheta = sin(Theta);
+                const float CosTheta = cos(Theta);
+                const float3 TangentSample = float3(SinTheta * CosPhi, SinTheta * SinPhi, CosTheta);
+                const float3 SampleDir = TangentSample.x * Right + TangentSample.y * LocalUp + TangentSample.z * N;
+                Irradiance += SourceEnvMap.SampleLevel(SourceEnvSampler, SampleDir, 0.0).rgb * (CosTheta * SinTheta);
+                Samples += 1.0;
+            }
+        }
+        Irradiance = (LE_ATMO_PI * Irradiance) / max(Samples, 1.0);
+        return float4(Irradiance, 1.0);
+    }
+
+    // Mode 1: Split-Sum GGX Prefiltered Specular Environment Map
+    const float Roughness = clamp(ConvolveConstants.Roughness, 0.0, 1.0);
+    if (Roughness <= 0.001)
+    {
+        return float4(SourceEnvMap.SampleLevel(SourceEnvSampler, N, 0.0).rgb, 1.0);
+    }
+
+    const float3 R = N;
+    const float3 V = R;
+    const uint SampleCount = max(ConvolveConstants.SampleCount, 32u);
+
+    float TotalWeight = 0.0;
+    float3 PrefilteredColor = float3(0.0, 0.0, 0.0);
+    for (uint i = 0u; i < SampleCount; ++i)
+    {
+        const float2 Xi = Hammersley(i, SampleCount);
+        const float3 H = ImportanceSampleGGX(Xi, N, Roughness);
+        const float3 L = normalize(2.0 * dot(V, H) * H - V);
+        const float NdotL = max(dot(N, L), 0.0);
+        if (NdotL > 0.0)
+        {
+            PrefilteredColor += SourceEnvMap.SampleLevel(SourceEnvSampler, L, 0.0).rgb * NdotL;
+            TotalWeight += NdotL;
+        }
+    }
+    PrefilteredColor = PrefilteredColor / max(TotalWeight, 1e-4);
+    return float4(PrefilteredColor, 1.0);
+}

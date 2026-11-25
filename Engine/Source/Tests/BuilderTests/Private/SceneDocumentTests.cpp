@@ -156,7 +156,7 @@ int RunSceneDocumentTests()
     std::swap(Document.Entities[0], Document.Entities[2]);
 
     const FInvalidEdit Cases[] = {
-        {R"("version": 1)", R"("version": 3)", EResult::UnsupportedVersion, "version"},
+        {R"("version": 1)", R"("version": 4)", EResult::UnsupportedVersion, "version"},
         {R"("version": 1)", R"("version": 1, "vers\u0069on": 1)", EResult::DuplicateField, "version"},
         {R"(, "scale": [1,1,1])", "", EResult::MissingField, "scale"},
         {R"("scale": [1,1,1])", R"("scale": [1,1,1], "unknown": false)", EResult::UnknownField, {}},
@@ -220,6 +220,87 @@ int RunSceneDocumentTests()
     AllocationEncoded.Assign("previous output");
     Failing.bFail = true;
     Failures += Check(DecodeSceneDocument(SceneText, AllocationOutput) == EResult::AllocationFailed && AllocationOutput.Entities.Size() == 3 && EncodeSceneDocument(Document, AllocationEncoded) == EResult::AllocationFailed && AllocationEncoded.View() == StringView("previous output"), "allocator failure preserves both outputs");
+
+    // Scene v3: peer SkyAtmosphere & SkyLight validation, round-trip, and minimal version selection.
+    constexpr char SceneV3Text[] = R"({
+      "version": 3,
+      "entities": [
+        {
+          "id": "30000000-0000-4000-8000-000000000001",
+          "directionalLight": {
+            "direction": [0.0, -1.0, -0.5],
+            "color": [1.0, 0.95, 0.9],
+            "intensity": 3.0,
+            "active": true
+          }
+        },
+        {
+          "id": "30000000-0000-4000-8000-000000000002",
+          "skyAtmosphere": {
+            "rayleighScattering": [0.005802, 0.013558, 0.0331],
+            "mieScattering": [0.003996, 0.003996, 0.003996],
+            "groundAlbedo": [0.18, 0.17, 0.16],
+            "mieAnisotropy": 0.8,
+            "atmosphereHeightKm": 60.0,
+            "sunDiscIntensity": 18.0,
+            "skyLuminanceFactor": 1.2,
+            "active": true
+          }
+        },
+        {
+          "id": "30000000-0000-4000-8000-000000000003",
+          "skyLight": {
+            "sourceMode": "captureAtmosphere",
+            "tintColor": [0.95, 0.98, 1.0],
+            "intensity": 1.5,
+            "lowerHemisphereLuminance": 0.2,
+            "active": true
+          }
+        }
+      ]
+    })";
+    FSceneDocument DocV3;
+    FSceneDocumentDiagnostic DiagV3;
+    Failures += Check(DecodeSceneDocument(SceneV3Text, DocV3, &DiagV3) == EResult::Success && DocV3.Entities.Size() == 3 &&
+                      DocV3.Entities[1].bHasSkyAtmosphere && DocV3.Entities[1].SkyAtmosphere.bActive &&
+                      DocV3.Entities[2].bHasSkyLight && DocV3.Entities[2].SkyLight.SourceMode == ESkyLightSourceMode::CaptureAtmosphere,
+                      "decode Scene v3 with peer DirectionalLight, SkyAtmosphere, and SkyLight");
+    String EncodedV3;
+    FSceneDocument RoundtripV3;
+    String EncodedV3Again;
+    Failures += Check(EncodeSceneDocument(DocV3, EncodedV3) == EResult::Success &&
+                      std::strstr(EncodedV3.Data(), "\"version\": 3") != nullptr &&
+                      DecodeSceneDocument(EncodedV3.View(), RoundtripV3) == EResult::Success &&
+                      EncodeSceneDocument(RoundtripV3, EncodedV3Again) == EResult::Success &&
+                      EncodedV3.View() == EncodedV3Again.View(),
+                      "Scene v3 encodes deterministically and round-trips");
+
+    // Reject v3 components inside v2 document
+    String V2WithSky;
+    Failures += Check(ReplaceOnce(SceneV3Text, R"("version": 3)", R"("version": 2)", V2WithSky) &&
+                      DecodeSceneDocument(V2WithSky.View(), RoundtripV3, &DiagV3) == EResult::UnknownField &&
+                      DiagV3.Field == StringView("skyAtmosphere"),
+                      "Scene v2 rejects skyAtmosphere component");
+
+    // Reject duplicate active SkyAtmosphere and SkyLight
+    FSceneDocument DupSkyDoc = DocV3;
+    FSceneEntityRecord ExtraSky;
+    ExtraSky.Id = FSceneEntityId{};
+    static_cast<void>(FSceneEntityId::TryParse("30000000-0000-4000-8000-000000000004", ExtraSky.Id));
+    ExtraSky.bHasSkyAtmosphere = true;
+    ExtraSky.SkyAtmosphere.bActive = true;
+    DupSkyDoc.Entities.PushBack(ExtraSky);
+    Failures += Check(ValidateSceneDocument(DupSkyDoc, &DiagV3) == EResult::MultipleActiveSkyAtmospheres, "reject two active SkyAtmosphere components");
+    DupSkyDoc.Entities.Back().bHasSkyAtmosphere = false;
+    DupSkyDoc.Entities.Back().bHasSkyLight = true;
+    DupSkyDoc.Entities.Back().SkyLight.bActive = true;
+    Failures += Check(ValidateSceneDocument(DupSkyDoc, &DiagV3) == EResult::MultipleActiveSkyLights, "reject two active SkyLight components");
+
+    // Invalid SkyAtmosphere / SkyLight parameter ranges rejected
+    DupSkyDoc.Entities.Back().SkyLight.bActive = false;
+    DupSkyDoc.Entities.Back().SkyLight.Intensity = 99.0f;
+    Failures += Check(ValidateSceneDocument(DupSkyDoc, &DiagV3) == EResult::InvalidValue && DiagV3.Field == StringView("intensity"), "reject out-of-range SkyLight intensity");
+
     return Failures + TestDirectionalLightDocument() + TestLegacyCanonicalDocument();
 }
 } // namespace LE

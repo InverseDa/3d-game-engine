@@ -997,6 +997,62 @@ int RunInvalidClipCoordinateTests()
     return Failures;
 }
 
+int RunSkyAtmosphereAndSkyLightExtractionTests()
+{
+    int Failures = 0;
+    FWorldRendererFixture Fixture;
+    const bool bInitialized = Fixture.Initialize();
+    auto* const SkyStorage = Fixture.World.GetSkyAtmosphereComponents();
+    auto* const SkyLightStorage = Fixture.World.GetSkyLightComponents();
+    FEntity SkyE1, SkyE2, LightE1, LightE2;
+    const bool bCreated = bInitialized && SkyStorage != nullptr && SkyLightStorage != nullptr &&
+                          Fixture.World.TryCreateEntity(SkyE1) && Fixture.World.TryCreateEntity(SkyE2) &&
+                          Fixture.World.TryCreateEntity(LightE1) && Fixture.World.TryCreateEntity(LightE2);
+
+    FWorldSkyAtmosphereComponent ActiveSky;
+    ActiveSky.SkyLuminanceFactor = 1.4f;
+    ActiveSky.bActive = true;
+    FWorldSkyAtmosphereComponent InactiveSky;
+    InactiveSky.bActive = false;
+    FWorldSkyLightComponent ActiveSkyLight;
+    ActiveSkyLight.SourceMode = ESkyLightSourceMode::CaptureAtmosphere;
+    ActiveSkyLight.Intensity = 1.25f;
+    ActiveSkyLight.bActive = true;
+    FWorldSkyLightComponent InactiveSkyLight;
+    InactiveSkyLight.bActive = false;
+
+    const bool bAdded = bCreated &&
+                        Fixture.World.TryAddComponent(*SkyStorage, SkyE1, ActiveSky) == EComponentMutationResult::Added &&
+                        Fixture.World.TryAddComponent(*SkyStorage, SkyE2, InactiveSky) == EComponentMutationResult::Added &&
+                        Fixture.World.TryAddComponent(*SkyLightStorage, LightE1, ActiveSkyLight) == EComponentMutationResult::Added &&
+                        Fixture.World.TryAddComponent(*SkyLightStorage, LightE2, InactiveSkyLight) == EComponentMutationResult::Added;
+
+    FWorldRenderer Renderer;
+    FWorldRenderSnapshot Snapshot;
+    const auto BuildRes = Renderer.BuildSnapshot(Fixture.World, Fixture.Assets, MakeBuildContext(95), Snapshot);
+    Failures += Expect(bAdded && BuildRes == EWorldRenderSnapshotBuildResult::Success &&
+                       Snapshot.GetRenderScene().bHasSkyAtmosphere &&
+                       std::fabs(Snapshot.GetRenderScene().SkyAtmosphere.SkyLuminanceFactor - 1.4f) < 1e-5f &&
+                       Snapshot.GetRenderScene().bHasSkyLight &&
+                       Snapshot.GetRenderScene().SkyLight.SourceMode == ERenderSkyLightSourceMode::CaptureAtmosphere &&
+                       std::fabs(Snapshot.GetRenderScene().SkyLight.Intensity - 1.25f) < 1e-5f,
+                       "WorldRenderer extracts active SkyAtmosphere and SkyLight proxies");
+
+    // Second active SkyAtmosphere rejected
+    Fixture.World.GetComponent(*SkyStorage, SkyE2)->bActive = true;
+    Failures += Expect(Renderer.BuildSnapshot(Fixture.World, Fixture.Assets, MakeBuildContext(96), Snapshot) == EWorldRenderSnapshotBuildResult::MultipleSkyAtmospheres,
+                       "WorldRenderer rejects multiple active SkyAtmosphere components");
+    Fixture.World.GetComponent(*SkyStorage, SkyE2)->bActive = false;
+
+    // Second active SkyLight rejected
+    Fixture.World.GetComponent(*SkyLightStorage, LightE2)->bActive = true;
+    Failures += Expect(Renderer.BuildSnapshot(Fixture.World, Fixture.Assets, MakeBuildContext(97), Snapshot) == EWorldRenderSnapshotBuildResult::MultipleSkyLights,
+                       "WorldRenderer rejects multiple active SkyLight components");
+    Fixture.World.GetComponent(*SkyLightStorage, LightE2)->bActive = false;
+
+    return Failures;
+}
+
 } // namespace
 
 int RunWorldRendererTests()
@@ -1018,6 +1074,7 @@ int RunWorldRendererTests()
     Failures += RunCameraContractTests();
     Failures += RunCameraOverrideTests();
     Failures += RunDirectionalLightExtractionTests();
+    Failures += RunSkyAtmosphereAndSkyLightExtractionTests();
     Failures += RunNormalTransformTests();
     Failures += RunFrustumCullingAndSortTests();
     Failures += RunInvalidClipCoordinateTests();

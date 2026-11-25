@@ -120,7 +120,7 @@ uint64 AcquireWorldDomain() noexcept
 
 struct FWorld::FImpl
 {
-    explicit FImpl(IAllocator& InAllocator, const uint64 InWorldDomain) noexcept : Allocator(&InAllocator), WorldDomain(InWorldDomain), EntitySlots(InAllocator), AliveEntities(InAllocator), TransformComponents(InAllocator), MeshComponents(InAllocator), CameraComponents(InAllocator), DirectionalLightComponents(InAllocator), NativeGameplaySystems(InAllocator), FixedSystemOrder(InAllocator), VariableSystemOrder(InAllocator) {}
+    explicit FImpl(IAllocator& InAllocator, const uint64 InWorldDomain) noexcept : Allocator(&InAllocator), WorldDomain(InWorldDomain), EntitySlots(InAllocator), AliveEntities(InAllocator), TransformComponents(InAllocator), MeshComponents(InAllocator), CameraComponents(InAllocator), DirectionalLightComponents(InAllocator), SkyAtmosphereComponents(InAllocator), SkyLightComponents(InAllocator), NativeGameplaySystems(InAllocator), FixedSystemOrder(InAllocator), VariableSystemOrder(InAllocator) {}
 
     IAllocator* Allocator = nullptr;
     uint64 WorldDomain = 0;
@@ -131,6 +131,8 @@ struct FWorld::FImpl
     TComponentStorage<FWorldMeshComponent> MeshComponents;
     TComponentStorage<FWorldCameraComponent> CameraComponents;
     TComponentStorage<FWorldDirectionalLightComponent> DirectionalLightComponents;
+    TComponentStorage<FWorldSkyAtmosphereComponent> SkyAtmosphereComponents;
+    TComponentStorage<FWorldSkyLightComponent> SkyLightComponents;
     FWorldCommandBuffer* CommandBuffer = nullptr;
     Array<FRegisteredNativeGameplaySystem> NativeGameplaySystems;
     Array<std::size_t> FixedSystemOrder;
@@ -196,7 +198,7 @@ FWorld::FWorld(IAllocator& Allocator) noexcept
         Impl = nullptr;
         return;
     }
-    if (!AttachStorage(Impl->CameraComponents) || !AttachStorage(Impl->DirectionalLightComponents))
+    if (!AttachStorage(Impl->CameraComponents) || !AttachStorage(Impl->DirectionalLightComponents) || !AttachStorage(Impl->SkyAtmosphereComponents) || !AttachStorage(Impl->SkyLightComponents))
     {
         Impl->~FImpl();
         DeallocateArray(Allocator, Impl, 1);
@@ -1398,6 +1400,26 @@ TComponentStorage<FWorldDirectionalLightComponent>* FWorld::GetDirectionalLightC
 const TComponentStorage<FWorldDirectionalLightComponent>* FWorld::GetDirectionalLightComponents() const noexcept
 {
     return Impl == nullptr ? nullptr : &Impl->DirectionalLightComponents;
+}
+
+TComponentStorage<FWorldSkyAtmosphereComponent>* FWorld::GetSkyAtmosphereComponents() noexcept
+{
+    return Impl == nullptr ? nullptr : &Impl->SkyAtmosphereComponents;
+}
+
+const TComponentStorage<FWorldSkyAtmosphereComponent>* FWorld::GetSkyAtmosphereComponents() const noexcept
+{
+    return Impl == nullptr ? nullptr : &Impl->SkyAtmosphereComponents;
+}
+
+TComponentStorage<FWorldSkyLightComponent>* FWorld::GetSkyLightComponents() noexcept
+{
+    return Impl == nullptr ? nullptr : &Impl->SkyLightComponents;
+}
+
+const TComponentStorage<FWorldSkyLightComponent>* FWorld::GetSkyLightComponents() const noexcept
+{
+    return Impl == nullptr ? nullptr : &Impl->SkyLightComponents;
 }
 
 bool FWorld::AttachStorage(FComponentStorageNode& Storage) noexcept

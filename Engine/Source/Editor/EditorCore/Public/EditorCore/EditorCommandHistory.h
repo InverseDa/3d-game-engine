@@ -17,6 +17,8 @@ enum class EEditorCommandKind : uint8
     CreateEntity,
     DeleteEntity,
     MaterialPBR,
+    SkyAtmosphere,
+    SkyLight,
 };
 
 struct FEditorEntitySnapshot
@@ -31,6 +33,10 @@ struct FEditorEntitySnapshot
     FWorldCameraComponent Camera;
     bool bHasDirectionalLight = false;
     FWorldDirectionalLightComponent DirectionalLight;
+    bool bHasSkyAtmosphere = false;
+    FWorldSkyAtmosphereComponent SkyAtmosphere;
+    bool bHasSkyLight = false;
+    FWorldSkyLightComponent SkyLight;
 };
 
 struct FEditorUndoCommand
@@ -45,6 +51,10 @@ struct FEditorUndoCommand
     FWorldDirectionalLightComponent AfterLight;
     FWorldCameraComponent BeforeCamera;
     FWorldCameraComponent AfterCamera;
+    FWorldSkyAtmosphereComponent BeforeSkyAtmosphere;
+    FWorldSkyAtmosphereComponent AfterSkyAtmosphere;
+    FWorldSkyLightComponent BeforeSkyLight;
+    FWorldSkyLightComponent AfterSkyLight;
     FMaterialPBRFactors BeforePBR;
     FMaterialPBRFactors AfterPBR;
     FEditorEntitySnapshot EntitySnapshot;

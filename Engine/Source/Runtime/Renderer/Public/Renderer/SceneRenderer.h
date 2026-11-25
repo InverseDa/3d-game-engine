@@ -30,6 +30,11 @@ struct FSceneRenderShaders
     FSceneShaderBytecode CanvasPixel;
     FSceneShaderBytecode OverlayVertex;
     FSceneShaderBytecode OverlayPixel;
+    FSceneShaderBytecode SkyPassVertex;
+    FSceneShaderBytecode SkyPassPixel;
+    FSceneShaderBytecode SkyEnvBakePixel;
+    FSceneShaderBytecode IBLConvolvePixel;
+    FSceneShaderBytecode BRDFLUTPixel;
 };
 
 struct FSceneRenderTargetDesc

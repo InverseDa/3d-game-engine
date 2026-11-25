@@ -2,6 +2,8 @@
 
 #include "Containers/HashMap.h"
 #include "World/DirectionalLight.h"
+#include "World/SkyAtmosphere.h"
+#include "World/SkyLight.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -30,6 +32,8 @@ constexpr StringView EntityKeys[] = {
     {"mesh", 4},
     {"camera", 6},
     {"directionalLight", 16},
+    {"skyAtmosphere", 13},
+    {"skyLight", 8},
 };
 constexpr StringView TransformKeys[] = {
     {"translation", 11},
@@ -56,11 +60,29 @@ constexpr StringView DirectionalLightKeys[] = {
     {"intensity", 9},
     {"active", 6},
 };
+constexpr StringView SkyAtmosphereKeys[] = {
+    {"rayleighScattering", 18},
+    {"mieScattering", 13},
+    {"groundAlbedo", 12},
+    {"mieAnisotropy", 13},
+    {"atmosphereHeightKm", 18},
+    {"sunDiscIntensity", 16},
+    {"skyLuminanceFactor", 18},
+    {"active", 6},
+};
+constexpr StringView SkyLightKeys[] = {
+    {"sourceMode", 10},
+    {"tintColor", 9},
+    {"intensity", 9},
+    {"lowerHemisphereLuminance", 24},
+    {"active", 6},
+};
 constexpr StringView DocumentKeys[] = {
     {"version", 7},
     {"entities", 8},
 };
 constexpr uint32 LegacySceneDocumentVersion = 1;
+constexpr uint32 DirectionalLightSceneDocumentVersion = 2;
 constexpr std::size_t MaxNumberBytes = 128;
 
 bool IsDigit(const char Byte) noexcept
@@ -246,6 +268,8 @@ struct FEntitySourceLocation
     std::size_t Mesh[sizeof(MeshKeys) / sizeof(MeshKeys[0])]{};
     std::size_t Camera[sizeof(CameraKeys) / sizeof(CameraKeys[0])]{};
     std::size_t DirectionalLight[sizeof(DirectionalLightKeys) / sizeof(DirectionalLightKeys[0])]{};
+    std::size_t SkyAtmosphere[sizeof(SkyAtmosphereKeys) / sizeof(SkyAtmosphereKeys[0])]{};
+    std::size_t SkyLight[sizeof(SkyLightKeys) / sizeof(SkyLightKeys[0])]{};
 
     Span<std::size_t> ForObject(const StringView* Keys) noexcept
     {
@@ -268,6 +292,14 @@ struct FEntitySourceLocation
         if (Keys == DirectionalLightKeys)
         {
             return DirectionalLight;
+        }
+        if (Keys == SkyAtmosphereKeys)
+        {
+            return SkyAtmosphere;
+        }
+        if (Keys == SkyLightKeys)
+        {
+            return SkyLight;
         }
         return {};
     }
@@ -309,6 +341,20 @@ struct FEntitySourceLocation
                 return DirectionalLight[Index];
             }
         }
+        for (std::size_t Index = 0; Index < sizeof(SkyAtmosphere) / sizeof(SkyAtmosphere[0]); ++Index)
+        {
+            if (Field == &SkyAtmosphereKeys[Index] && SkyAtmosphere[Index] != 0)
+            {
+                return SkyAtmosphere[Index];
+            }
+        }
+        for (std::size_t Index = 0; Index < sizeof(SkyLight) / sizeof(SkyLight[0]); ++Index)
+        {
+            if (Field == &SkyLightKeys[Index] && SkyLight[Index] != 0)
+            {
+                return SkyLight[Index];
+            }
+        }
         return Record;
     }
 };
@@ -346,6 +392,8 @@ private:
     bool ReadMesh(FSceneMeshRecord& Out) noexcept;
     bool ReadCamera(FSceneCameraRecord& Out) noexcept;
     bool ReadDirectionalLight(FSceneDirectionalLightRecord& Out, uint32& Seen) noexcept;
+    bool ReadSkyAtmosphere(FSceneSkyAtmosphereRecord& Out, uint32& Seen) noexcept;
+    bool ReadSkyLight(FSceneSkyLightRecord& Out, uint32& Seen) noexcept;
     bool ReadVector(Span<float> Values) noexcept;
     bool ReadEntities(FSceneDocument& Candidate, Array<FEntitySourceLocation>& Locations) noexcept;
 
@@ -427,6 +475,14 @@ bool FSceneReader::ReadObjectField(const Span<const StringView> Keys, uint32& Se
         if (Keys.Data() == DirectionalLightKeys)
         {
             Field = EntityKeys[5];
+        }
+        else if (Keys.Data() == SkyAtmosphereKeys)
+        {
+            Field = EntityKeys[6];
+        }
+        else if (Keys.Data() == SkyLightKeys)
+        {
+            Field = EntityKeys[7];
         }
         return Fail(EResult::UnknownField, KeyOffset);
     }
@@ -903,6 +959,104 @@ bool FSceneReader::ReadDirectionalLight(FSceneDirectionalLightRecord& Out, uint3
     return Error == EResult::Success;
 }
 
+bool FSceneReader::ReadSkyAtmosphere(FSceneSkyAtmosphereRecord& Out, uint32& Seen) noexcept
+{
+    if (!Require('{'))
+    {
+        return false;
+    }
+    bool HasField = true;
+    std::size_t Slot = 0;
+    while (ReadObjectField(SkyAtmosphereKeys, Seen, HasField, Slot) && HasField)
+    {
+        if (Slot == 0 && !ReadVector(Out.RayleighScattering.Values))
+        {
+            return false;
+        }
+        if (Slot == 1 && !ReadVector(Out.MieScattering.Values))
+        {
+            return false;
+        }
+        if (Slot == 2 && !ReadVector(Out.GroundAlbedo.Values))
+        {
+            return false;
+        }
+        if (Slot == 3 && !ReadFloat(Out.MieAnisotropy))
+        {
+            return false;
+        }
+        if (Slot == 4 && !ReadFloat(Out.AtmosphereHeightKm))
+        {
+            return false;
+        }
+        if (Slot == 5 && !ReadFloat(Out.SunDiscIntensity))
+        {
+            return false;
+        }
+        if (Slot == 6 && !ReadFloat(Out.SkyLuminanceFactor))
+        {
+            return false;
+        }
+        if (Slot == 7 && !ReadBoolean(Out.bActive))
+        {
+            return false;
+        }
+    }
+    return Error == EResult::Success;
+}
+
+bool FSceneReader::ReadSkyLight(FSceneSkyLightRecord& Out, uint32& Seen) noexcept
+{
+    if (!Require('{'))
+    {
+        return false;
+    }
+    bool HasField = true;
+    std::size_t Slot = 0;
+    while (ReadObjectField(SkyLightKeys, Seen, HasField, Slot) && HasField)
+    {
+        if (Slot == 0)
+        {
+            SkipWhitespace();
+            const std::size_t Start = Offset;
+            String ModeStr(Allocator);
+            if (!ReadString(ModeStr, 64))
+            {
+                return false;
+            }
+            if (ModeStr.View() == StringView("captureAtmosphere"))
+            {
+                Out.SourceMode = ESkyLightSourceMode::CaptureAtmosphere;
+            }
+            else if (ModeStr.View() == StringView("specifiedColor"))
+            {
+                Out.SourceMode = ESkyLightSourceMode::SpecifiedColor;
+            }
+            else
+            {
+                return Fail(EResult::InvalidValue, Start);
+            }
+        }
+        if (Slot == 1 && !ReadVector(Out.TintColor.Values))
+        {
+            return false;
+        }
+        if (Slot == 2 && !ReadFloat(Out.Intensity))
+        {
+            return false;
+        }
+        if (Slot == 3 && !ReadFloat(Out.LowerHemisphereLuminance))
+        {
+            return false;
+        }
+        if (Slot == 4 && !ReadBoolean(Out.bActive))
+        {
+            return false;
+        }
+    }
+    return Error == EResult::Success;
+}
+
 bool FSceneReader::ReadEntity(FSceneEntityRecord& Entity) noexcept
 {
     if (!Require('{'))
@@ -911,7 +1065,11 @@ bool FSceneReader::ReadEntity(FSceneEntityRecord& Entity) noexcept
     }
     uint32 Seen = 0;
     uint32 SeenLightFields = 0;
+    uint32 SeenSkyAtmosphereFields = 0;
+    uint32 SeenSkyLightFields = 0;
     std::size_t LightEnd = 0;
+    std::size_t SkyAtmosphereEnd = 0;
+    std::size_t SkyLightEnd = 0;
     bool HasField = true;
     std::size_t Slot = 0;
     CurrentEntity = {};
@@ -961,6 +1119,22 @@ bool FSceneReader::ReadEntity(FSceneEntityRecord& Entity) noexcept
             LightEnd = Offset;
             Entity.bHasDirectionalLight = true;
             break;
+        case 6:
+            if (!ReadSkyAtmosphere(Entity.SkyAtmosphere, SeenSkyAtmosphereFields))
+            {
+                return false;
+            }
+            SkyAtmosphereEnd = Offset;
+            Entity.bHasSkyAtmosphere = true;
+            break;
+        case 7:
+            if (!ReadSkyLight(Entity.SkyLight, SeenSkyLightFields))
+            {
+                return false;
+            }
+            SkyLightEnd = Offset;
+            Entity.bHasSkyLight = true;
+            break;
         }
     }
     if (Error != EResult::Success || !RequireFields(EntityKeys, Seen, 1))
@@ -971,6 +1145,16 @@ bool FSceneReader::ReadEntity(FSceneEntityRecord& Entity) noexcept
     {
         Offset = LightEnd;
         return RequireFields(DirectionalLightKeys, SeenLightFields, 0b1111);
+    }
+    if (Entity.bHasSkyAtmosphere && SeenSkyAtmosphereFields != 0b11111111u)
+    {
+        Offset = SkyAtmosphereEnd;
+        return RequireFields(SkyAtmosphereKeys, SeenSkyAtmosphereFields, 0b11111111u);
+    }
+    if (Entity.bHasSkyLight && SeenSkyLightFields != 0b11111u)
+    {
+        Offset = SkyLightEnd;
+        return RequireFields(SkyLightKeys, SeenSkyLightFields, 0b11111u);
     }
     return true;
 }
@@ -1125,7 +1309,7 @@ EResult FSceneReader::Read(FSceneDocument& Candidate, Array<FEntitySourceLocatio
             {
                 return Error;
             }
-            if (Version != LegacySceneDocumentVersion && Version != SceneDocumentVersion)
+            if (Version != LegacySceneDocumentVersion && Version != DirectionalLightSceneDocumentVersion && Version != SceneDocumentVersion)
             {
                 Fail(EResult::UnsupportedVersion, At);
                 return Error;
@@ -1180,6 +1364,8 @@ FValidationResult Validate(const FSceneDocument& Document, IAllocator& Allocator
         return {EResult::AllocationFailed, &DocumentKeys[1]};
     }
     bool bFoundActiveDirectionalLight = false;
+    bool bFoundActiveSkyAtmosphere = false;
+    bool bFoundActiveSkyLight = false;
     for (std::size_t Index = 0; Index < Entities.Size(); ++Index)
     {
         const FSceneEntityRecord& Entity = Entities[Index];
@@ -1282,6 +1468,72 @@ FValidationResult Validate(const FSceneDocument& Document, IAllocator& Allocator
                 bFoundActiveDirectionalLight = true;
             }
         }
+        if (Entity.bHasSkyAtmosphere)
+        {
+            if (Version < SceneDocumentVersion)
+            {
+                return {EResult::UnknownField, &EntityKeys[6], Index};
+            }
+            const FSceneSkyAtmosphereRecord& Sky = Entity.SkyAtmosphere;
+            switch (ValidateSkyAtmosphereParameters(Sky.RayleighScattering, Sky.MieScattering, Sky.GroundAlbedo,
+                                                    Sky.MieAnisotropy, Sky.AtmosphereHeightKm, Sky.SunDiscIntensity,
+                                                    Sky.SkyLuminanceFactor))
+            {
+            case ESkyAtmosphereParameterError::RayleighScattering:
+                return {EResult::InvalidValue, &SkyAtmosphereKeys[0], Index};
+            case ESkyAtmosphereParameterError::MieScattering:
+                return {EResult::InvalidValue, &SkyAtmosphereKeys[1], Index};
+            case ESkyAtmosphereParameterError::GroundAlbedo:
+                return {EResult::InvalidValue, &SkyAtmosphereKeys[2], Index};
+            case ESkyAtmosphereParameterError::MieAnisotropy:
+                return {EResult::InvalidValue, &SkyAtmosphereKeys[3], Index};
+            case ESkyAtmosphereParameterError::AtmosphereHeightKm:
+                return {EResult::InvalidValue, &SkyAtmosphereKeys[4], Index};
+            case ESkyAtmosphereParameterError::SunDiscIntensity:
+                return {EResult::InvalidValue, &SkyAtmosphereKeys[5], Index};
+            case ESkyAtmosphereParameterError::SkyLuminanceFactor:
+                return {EResult::InvalidValue, &SkyAtmosphereKeys[6], Index};
+            case ESkyAtmosphereParameterError::None:
+                break;
+            }
+            if (Sky.bActive)
+            {
+                if (bFoundActiveSkyAtmosphere)
+                {
+                    return {EResult::MultipleActiveSkyAtmospheres, &SkyAtmosphereKeys[7], Index};
+                }
+                bFoundActiveSkyAtmosphere = true;
+            }
+        }
+        if (Entity.bHasSkyLight)
+        {
+            if (Version < SceneDocumentVersion)
+            {
+                return {EResult::UnknownField, &EntityKeys[7], Index};
+            }
+            const FSceneSkyLightRecord& SkyLight = Entity.SkyLight;
+            switch (ValidateSkyLightParameters(SkyLight.SourceMode, SkyLight.TintColor, SkyLight.Intensity, SkyLight.LowerHemisphereLuminance))
+            {
+            case ESkyLightParameterError::SourceMode:
+                return {EResult::InvalidValue, &SkyLightKeys[0], Index};
+            case ESkyLightParameterError::TintColor:
+                return {EResult::InvalidValue, &SkyLightKeys[1], Index};
+            case ESkyLightParameterError::Intensity:
+                return {EResult::InvalidValue, &SkyLightKeys[2], Index};
+            case ESkyLightParameterError::LowerHemisphereLuminance:
+                return {EResult::InvalidValue, &SkyLightKeys[3], Index};
+            case ESkyLightParameterError::None:
+                break;
+            }
+            if (SkyLight.bActive)
+            {
+                if (bFoundActiveSkyLight)
+                {
+                    return {EResult::MultipleActiveSkyLights, &SkyLightKeys[4], Index};
+                }
+                bFoundActiveSkyLight = true;
+            }
+        }
     }
 
     for (std::size_t Index = 0; Index < Entities.Size(); ++Index)
@@ -1347,6 +1599,8 @@ private:
     bool WriteMesh(const FSceneMeshRecord& Value) noexcept;
     bool WriteCamera(const FSceneCameraRecord& Value) noexcept;
     bool WriteDirectionalLight(const FSceneDirectionalLightRecord& Value) noexcept;
+    bool WriteSkyAtmosphere(const FSceneSkyAtmosphereRecord& Value) noexcept;
+    bool WriteSkyLight(const FSceneSkyLightRecord& Value) noexcept;
     bool WriteEntity(const FSceneEntityRecord& Entity) noexcept;
 
     String& Output;
@@ -1490,9 +1744,31 @@ bool FSceneWriter::WriteDirectionalLight(const FSceneDirectionalLightRecord& Val
     return Append(",\n      \"directionalLight\": {\n        \"direction\": ") && WriteVector(Value.Direction.Values) && Append(",\n        \"color\": ") && WriteVector(Value.Color.Values) && Append(",\n        \"intensity\": ") && WriteFloat(Value.Intensity) && Append(",\n        \"active\": ") && Append(Value.bActive ? "true" : "false") && Append("\n      }");
 }
 
+bool FSceneWriter::WriteSkyAtmosphere(const FSceneSkyAtmosphereRecord& Value) noexcept
+{
+    return Append(",\n      \"skyAtmosphere\": {\n        \"rayleighScattering\": ") && WriteVector(Value.RayleighScattering.Values) &&
+           Append(",\n        \"mieScattering\": ") && WriteVector(Value.MieScattering.Values) &&
+           Append(",\n        \"groundAlbedo\": ") && WriteVector(Value.GroundAlbedo.Values) &&
+           Append(",\n        \"mieAnisotropy\": ") && WriteFloat(Value.MieAnisotropy) &&
+           Append(",\n        \"atmosphereHeightKm\": ") && WriteFloat(Value.AtmosphereHeightKm) &&
+           Append(",\n        \"sunDiscIntensity\": ") && WriteFloat(Value.SunDiscIntensity) &&
+           Append(",\n        \"skyLuminanceFactor\": ") && WriteFloat(Value.SkyLuminanceFactor) &&
+           Append(",\n        \"active\": ") && Append(Value.bActive ? "true" : "false") && Append("\n      }");
+}
+
+bool FSceneWriter::WriteSkyLight(const FSceneSkyLightRecord& Value) noexcept
+{
+    const StringView ModeName = Value.SourceMode == ESkyLightSourceMode::SpecifiedColor ? StringView("specifiedColor") : StringView("captureAtmosphere");
+    return Append(",\n      \"skyLight\": {\n        \"sourceMode\": ") && WriteString(ModeName) &&
+           Append(",\n        \"tintColor\": ") && WriteVector(Value.TintColor.Values) &&
+           Append(",\n        \"intensity\": ") && WriteFloat(Value.Intensity) &&
+           Append(",\n        \"lowerHemisphereLuminance\": ") && WriteFloat(Value.LowerHemisphereLuminance) &&
+           Append(",\n        \"active\": ") && Append(Value.bActive ? "true" : "false") && Append("\n      }");
+}
+
 bool FSceneWriter::WriteEntity(const FSceneEntityRecord& Entity) noexcept
 {
-    return Append("    {\n      \"id\": ") && WriteId(Entity.Id.GetUuid()) && (!Entity.Parent.IsValid() || (Append(",\n      \"parent\": ") && WriteId(Entity.Parent.GetUuid()))) && (!Entity.bHasTransform || WriteTransform(Entity.Transform)) && (!Entity.bHasMesh || WriteMesh(Entity.Mesh)) && (!Entity.bHasCamera || WriteCamera(Entity.Camera)) && (!Entity.bHasDirectionalLight || WriteDirectionalLight(Entity.DirectionalLight)) && Append("\n    }");
+    return Append("    {\n      \"id\": ") && WriteId(Entity.Id.GetUuid()) && (!Entity.Parent.IsValid() || (Append(",\n      \"parent\": ") && WriteId(Entity.Parent.GetUuid()))) && (!Entity.bHasTransform || WriteTransform(Entity.Transform)) && (!Entity.bHasMesh || WriteMesh(Entity.Mesh)) && (!Entity.bHasCamera || WriteCamera(Entity.Camera)) && (!Entity.bHasDirectionalLight || WriteDirectionalLight(Entity.DirectionalLight)) && (!Entity.bHasSkyAtmosphere || WriteSkyAtmosphere(Entity.SkyAtmosphere)) && (!Entity.bHasSkyLight || WriteSkyLight(Entity.SkyLight)) && Append("\n    }");
 }
 
 EResult FSceneWriter::Write(const Span<const FSceneEntityRecord* const> Entities, const uint32 Version) noexcept
@@ -1574,9 +1850,13 @@ ESceneDocumentResult EncodeSceneDocument(const FSceneDocument& Document, String&
         {
             return Report(Diagnostic, EResult::AllocationFailed);
         }
-        if (Entity.bHasDirectionalLight)
+        if (Entity.bHasSkyAtmosphere || Entity.bHasSkyLight)
         {
             Version = SceneDocumentVersion;
+        }
+        else if (Entity.bHasDirectionalLight && Version < DirectionalLightSceneDocumentVersion)
+        {
+            Version = DirectionalLightSceneDocumentVersion;
         }
     }
     if (Ordered.Size() > 1)
@@ -1628,6 +1908,10 @@ const char* DescribeSceneDocumentResult(const ESceneDocumentResult Result) noexc
         return "parent cycle";
     case EResult::MultipleActiveDirectionalLights:
         return "scene has more than one active directional light";
+    case EResult::MultipleActiveSkyAtmospheres:
+        return "scene has more than one active sky atmosphere";
+    case EResult::MultipleActiveSkyLights:
+        return "scene has more than one active sky light";
     }
     return "unexpected scene error";
 }

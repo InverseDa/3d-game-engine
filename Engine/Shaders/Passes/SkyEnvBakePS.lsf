@@ -1,0 +1,61 @@
+#include "../Common/Math.lsi"
+#include "../Contracts/SkyBindings.lsi"
+#include "../Shading/Atmosphere.lsi"
+
+struct FSkyEnvBakeConstants
+{
+    uint FaceIndex;
+    uint SourceMode; // 0: CaptureAtmosphere, 1: SpecifiedColor
+    float LowerHemisphereLuminance;
+    float Reserved;
+};
+
+[[vk::push_constant]] ConstantBuffer<FSkyEnvBakeConstants> BakeConstants;
+
+struct PSInput
+{
+    [[vk::location(0)]] float2 UV : TEXCOORD0;
+};
+
+float4 MainPS(PSInput Input) : SV_Target0
+{
+    const float3 Dir = CubemapUVToDirection(BakeConstants.FaceIndex, Input.UV);
+
+    if (BakeConstants.SourceMode == 1u)
+    {
+        // SpecifiedColor hemisphere gradient
+        const float UpperWeight = saturate(Dir.y * 0.5 + 0.5);
+        const float3 UpperColor = SkyUniforms.SkyLightColorAndLowerHemi.rgb;
+        const float3 LowerColor = UpperColor * BakeConstants.LowerHemisphereLuminance;
+        const float3 Radiance = lerp(LowerColor, UpperColor, smoothstep(0.35, 0.65, UpperWeight));
+        return float4(max(Radiance, float3(0.0, 0.0, 0.0)), 1.0);
+    }
+
+    const float3 SunDir = SkyUniforms.SunDirectionAndEnabled.w != 0.0
+                              ? SkyUniforms.SunDirectionAndEnabled.xyz
+                              : normalize(float3(0.35, 0.65, 0.65));
+    const float3 SunRadiance = SkyUniforms.SunDirectionAndEnabled.w != 0.0
+                                   ? SkyUniforms.SunRadianceAndDiscIntensity.rgb
+                                   : float3(1.0, 0.96, 0.90);
+
+    // Clamp intense sun disc slightly inside the captured IBL cubemap to avoid fireflies in low-sample prefiltering
+    const float ClampedDisc = min(SkyUniforms.SunRadianceAndDiscIntensity.w, 6.0);
+    float3 Radiance = EvaluatePhysicalAtmosphere(
+        Dir,
+        SunDir,
+        SunRadiance,
+        SkyUniforms.RayleighScatteringAndHeight.xyz,
+        SkyUniforms.MieScatteringAndAnisotropy.xyz,
+        SkyUniforms.GroundAlbedoAndLuminance.xyz,
+        SkyUniforms.MieScatteringAndAnisotropy.w,
+        SkyUniforms.RayleighScatteringAndHeight.w,
+        ClampedDisc,
+        SkyUniforms.GroundAlbedoAndLuminance.w,
+        true);
+
+    if (Dir.y < 0.0)
+    {
+        Radiance *= max(BakeConstants.LowerHemisphereLuminance / 0.15, 0.0);
+    }
+    return float4(min(Radiance, float3(32.0, 32.0, 32.0)), 1.0);
+}

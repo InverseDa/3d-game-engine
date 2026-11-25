@@ -15,6 +15,10 @@ inline constexpr uint32 BasePassViewSet = 0;
 inline constexpr uint32 ViewUniformsBinding = 0;
 inline constexpr uint32 ShadowDepthBinding = 1;
 inline constexpr uint32 ShadowSamplerBinding = 2;
+inline constexpr uint32 IBLIrradianceBinding = 3;
+inline constexpr uint32 IBLPrefilteredBinding = 4;
+inline constexpr uint32 IBLBRDFLUTBinding = 5;
+inline constexpr uint32 IBLSamplerBinding = 6;
 
 inline constexpr uint32 BasePassMaterialSet = 1;
 inline constexpr uint32 MaterialUniformsBinding = 0;
@@ -25,6 +29,13 @@ inline constexpr uint32 OcclusionTextureBinding = 4;
 inline constexpr uint32 EmissiveTextureBinding = 5;
 inline constexpr uint32 MaterialSamplerBinding = 6;
 inline constexpr uint32 MaterialTextureSlotCount = 5;
+
+inline constexpr uint32 SkySet = 0;
+inline constexpr uint32 SkyUniformsBinding = 0;
+
+inline constexpr uint32 IBLConvolveSet = 0;
+inline constexpr uint32 IBLSourceEnvBinding = 0;
+inline constexpr uint32 IBLSourceSamplerBinding = 1;
 
 inline constexpr uint32 PostProcessSet = 0;
 inline constexpr uint32 PostProcessSceneColorBinding = 0;
@@ -47,16 +58,65 @@ struct alignas(16) FViewUniforms
     Math::Vector4f LightDirectionAndEnabled{};
     Math::Vector4f LightRadiance{};
     Math::Matrix4f ShadowWorldToLight = Math::Matrix4f::Identity();
-    Math::Vector4f ShadowParams{}; // x: DepthBias, yz: InvShadowResolution, w: ShadowEnabled
+    Math::Vector4f ShadowParams{};             // x: DepthBias, yz: InvShadowResolution, w: ShadowEnabled
+    Math::Vector4f SkyLightTintAndIntensity{}; // xyz: Tint * Intensity, w: bSkyLightEnabled (1.0 or 0.0)
+    Math::Vector4f IBLParams{};                // x: MaxPrefilterMip, yzw: reserved
 };
 
-static_assert(sizeof(FViewUniforms) == 192, "FViewUniforms must match ViewBindings.lsi (192 bytes)");
+static_assert(sizeof(FViewUniforms) == 224, "FViewUniforms must match ViewBindings.lsi (224 bytes)");
 static_assert(offsetof(FViewUniforms, CameraWorldPosition) == 64);
 static_assert(offsetof(FViewUniforms, LightDirectionAndEnabled) == 80);
 static_assert(offsetof(FViewUniforms, LightRadiance) == 96);
 static_assert(offsetof(FViewUniforms, ShadowWorldToLight) == 112);
 static_assert(offsetof(FViewUniforms, ShadowParams) == 176);
+static_assert(offsetof(FViewUniforms, SkyLightTintAndIntensity) == 192);
+static_assert(offsetof(FViewUniforms, IBLParams) == 208);
 static_assert(std::is_trivially_copyable<FViewUniforms>::value);
+
+// Mirrors Engine/Shaders/Contracts/SkyBindings.lsi (Set 0, Binding 0).
+struct alignas(16) FSkyUniforms
+{
+    Math::Matrix4f InvViewProj = Math::Matrix4f::Identity();
+    Math::Vector4f SunDirectionAndEnabled{};      // xyz: unit direction TO sun, w: bSunEnabled
+    Math::Vector4f SunRadianceAndDiscIntensity{}; // xyz: linear sun radiance, w: SunDiscIntensity
+    Math::Vector4f RayleighScatteringAndHeight{}; // xyz: Rayleigh coeffs, w: AtmosphereHeightKm
+    Math::Vector4f MieScatteringAndAnisotropy{};  // xyz: Mie coeffs, w: MieAnisotropy (g)
+    Math::Vector4f GroundAlbedoAndLuminance{};    // xyz: GroundAlbedo, w: SkyLuminanceFactor
+    Math::Vector4f SkyLightColorAndLowerHemi{};   // xyz: SkyLight tint color, w: LowerHemisphereLuminance
+};
+
+static_assert(sizeof(FSkyUniforms) == 160, "FSkyUniforms must match SkyBindings.lsi (160 bytes)");
+static_assert(offsetof(FSkyUniforms, SunDirectionAndEnabled) == 64);
+static_assert(offsetof(FSkyUniforms, SunRadianceAndDiscIntensity) == 80);
+static_assert(offsetof(FSkyUniforms, RayleighScatteringAndHeight) == 96);
+static_assert(offsetof(FSkyUniforms, MieScatteringAndAnisotropy) == 112);
+static_assert(offsetof(FSkyUniforms, GroundAlbedoAndLuminance) == 128);
+static_assert(offsetof(FSkyUniforms, SkyLightColorAndLowerHemi) == 144);
+static_assert(std::is_trivially_copyable<FSkyUniforms>::value);
+
+// Mirrors Engine/Shaders/Passes/SkyEnvBakePS.lsf (Push Constant, 16 bytes).
+struct FSkyEnvBakeConstants
+{
+    uint32 FaceIndex = 0;
+    uint32 SourceMode = 0; // 0: CaptureAtmosphere, 1: SpecifiedColor
+    float LowerHemisphereLuminance = 0.15f;
+    float Reserved = 0.0f;
+};
+
+static_assert(sizeof(FSkyEnvBakeConstants) == 16, "FSkyEnvBakeConstants must match SkyEnvBakePS.lsf (16 bytes)");
+static_assert(std::is_trivially_copyable<FSkyEnvBakeConstants>::value);
+
+// Mirrors Engine/Shaders/Passes/IBLConvolvePS.lsf (Push Constant, 16 bytes).
+struct FIBLConvolveConstants
+{
+    uint32 FaceIndex = 0;
+    uint32 Mode = 0; // 0: Diffuse Irradiance, 1: GGX Prefiltered Specular
+    float Roughness = 0.0f;
+    uint32 SampleCount = 64;
+};
+
+static_assert(sizeof(FIBLConvolveConstants) == 16, "FIBLConvolveConstants must match IBLConvolvePS.lsf (16 bytes)");
+static_assert(std::is_trivially_copyable<FIBLConvolveConstants>::value);
 
 // Mirrors Engine/Shaders/Contracts/MaterialBindings.lsi (Set 1, Binding 0).
 struct alignas(16) FMaterialUniforms

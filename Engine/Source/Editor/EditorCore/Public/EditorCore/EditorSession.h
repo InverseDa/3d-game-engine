@@ -90,6 +90,8 @@ public:
     bool SetEntityTransform(FSceneEntityId Id, const FTransform& Transform) noexcept;
     bool SetEntityDirectionalLight(FSceneEntityId Id, const FWorldDirectionalLightComponent& Light) noexcept;
     bool SetEntityCamera(FSceneEntityId Id, const FWorldCameraComponent& Camera) noexcept;
+    bool SetEntitySkyAtmosphere(FSceneEntityId Id, const FWorldSkyAtmosphereComponent& Atmosphere) noexcept;
+    bool SetEntitySkyLight(FSceneEntityId Id, const FWorldSkyLightComponent& SkyLight) noexcept;
 
     bool TryGetEntityMaterialView(FSceneEntityId Id, FEditorMaterialView& OutView) const noexcept;
     bool UpdateEntityMaterialPBRFactors(FSceneEntityId Id, const FMaterialPBRFactors& Factors, FRenderFrameScheduler* Scheduler = nullptr) noexcept;
@@ -99,6 +101,8 @@ public:
     void RecordTransformChange(FSceneEntityId Id, const FTransform& Before, const FTransform& After, StringView Description = "Transform") noexcept;
     void RecordDirectionalLightChange(FSceneEntityId Id, const FWorldDirectionalLightComponent& Before, const FWorldDirectionalLightComponent& After) noexcept;
     void RecordCameraChange(FSceneEntityId Id, const FWorldCameraComponent& Before, const FWorldCameraComponent& After) noexcept;
+    void RecordSkyAtmosphereChange(FSceneEntityId Id, const FWorldSkyAtmosphereComponent& Before, const FWorldSkyAtmosphereComponent& After) noexcept;
+    void RecordSkyLightChange(FSceneEntityId Id, const FWorldSkyLightComponent& Before, const FWorldSkyLightComponent& After) noexcept;
     void RecordMaterialPBRChange(FSceneEntityId Id, const FMaterialPBRFactors& Before, const FMaterialPBRFactors& After, StringView Description = "Material PBR") noexcept;
     bool Undo(FRenderFrameScheduler* Scheduler = nullptr) noexcept;
     bool Redo(FRenderFrameScheduler* Scheduler = nullptr) noexcept;

@@ -67,6 +67,22 @@ float4 MainPS(PSInput Input) : SV_Target0
         ViewUniforms.ShadowWorldToLightRow3,
         ViewUniforms.ShadowParams);
 
-    const float3 LinearRadiance = EvaluateDirectionalPBR(Surface, Light, ShadowVisibility);
+    FIBLData IBL;
+    IBL.bEnabled = ViewUniforms.SkyLightTintAndIntensity.w != 0.0;
+    IBL.SkyTintIntensity = ViewUniforms.SkyLightTintAndIntensity.rgb;
+    IBL.Irradiance = float3(0.0, 0.0, 0.0);
+    IBL.PrefilteredSpecular = float3(0.0, 0.0, 0.0);
+    IBL.EnvBRDF = float2(0.0, 0.0);
+    if (IBL.bEnabled && Surface.bReceivesLighting && Surface.bHasValidNormal)
+    {
+        const float ClampedRoughness = clamp(Surface.Roughness, 0.045, 1.0);
+        const float NdotV = saturate(dot(Surface.WorldNormal, Surface.ViewDirection));
+        const float3 R = reflect(-Surface.ViewDirection, Surface.WorldNormal);
+        IBL.Irradiance = IrradianceMap.Sample(IBLSampler, Surface.WorldNormal).rgb;
+        IBL.PrefilteredSpecular = PrefilteredEnvMap.SampleLevel(IBLSampler, R, ClampedRoughness * ViewUniforms.IBLParams.x).rgb;
+        IBL.EnvBRDF = BRDFLUT.Sample(IBLSampler, float2(NdotV, ClampedRoughness)).rg;
+    }
+
+    const float3 LinearRadiance = EvaluatePBR(Surface, Light, ShadowVisibility, IBL);
     return float4(LinearRadiance, 1.0);
 }
