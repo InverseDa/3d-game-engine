@@ -18,6 +18,7 @@ export default class BuilderTestsBuild extends ModuleBuild {
             "Asset",
             "AssetFormat",
             "AssetLoading",
+            "EditorCore",
             "FileSystem",
             "Core",
             "Platform",

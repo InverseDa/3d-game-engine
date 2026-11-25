@@ -1,6 +1,17 @@
 #ifndef LE_SHADER_COMMON_COLORSPACE_LSI
 #define LE_SHADER_COMMON_COLORSPACE_LSI
 
+float3 SRGBToLinear(float3 SRGB)
+{
+    const float3 Clamped = saturate(SRGB);
+    const float3 Low = Clamped / 12.92;
+    const float3 High = pow((Clamped + 0.055) / 1.055, 2.4);
+    return float3(
+        Clamped.r <= 0.04045 ? Low.r : High.r,
+        Clamped.g <= 0.04045 ? Low.g : High.g,
+        Clamped.b <= 0.04045 ? Low.b : High.b);
+}
+
 // Stephen Hill's ACES RRT+ODT fitted curve (linear Rec.709/sRGB -> linear [0, 1]).
 // Output remains linear so the sRGB swapchain attachment performs single hardware sRGB encoding.
 float3 RRTAndODTFit(float3 Value)

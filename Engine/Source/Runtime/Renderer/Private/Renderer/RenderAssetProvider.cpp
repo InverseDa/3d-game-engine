@@ -902,6 +902,14 @@ FMaterialAsset* FRenderAssetProvider::CreateMaterial(void* Context, const FMater
     Material->Binding = std::move(Binding);
     Material->PassMask = ERenderMeshPassMask::SceneColor;
     Material->BaseColor = Math::Vector4f(Data.BaseColor.Values[0], Data.BaseColor.Values[1], Data.BaseColor.Values[2], 1.0f);
+    Material->PBRFactors.BaseColor = Data.BaseColor;
+    Material->PBRFactors.MetallicFactor = Data.MetallicFactor;
+    Material->PBRFactors.RoughnessFactor = Data.RoughnessFactor;
+    Material->PBRFactors.NormalScale = Data.NormalScale;
+    Material->PBRFactors.OcclusionStrength = Data.OcclusionStrength;
+    Material->PBRFactors.EmissiveFactor = Data.EmissiveFactor;
+    Material->DefaultPBRFactors = Material->PBRFactors;
+    Material->bHasNormalTexture = Data.NormalTexture.IsValid();
     Material->MaterialUniformBuffer = Material->OwnedUniformBuffer.Get();
     Material->BaseColorTexture = SlotResources[0]->Image.Get();
     Material->MetallicRoughnessTexture = SlotResources[1]->Image.Get();
@@ -940,6 +948,43 @@ void FRenderAssetProvider::DestroyMaterial(void* Context, void* Object) noexcept
         Session.Release(Acquired[Index].Id, Acquired[Index].Semantic);
     }
     --Session.Materials;
+}
+
+bool FRenderAssetProvider::UpdateMaterialPBRFactors(FMaterialAsset& Material, const FMaterialPBRFactors& Factors) noexcept
+{
+    if (Material.MaterialUniformBuffer == nullptr)
+    {
+        return false;
+    }
+    for (std::size_t Index = 0; Index < 3; ++Index)
+    {
+        if (!Math::IsFinite(Factors.BaseColor.Values[Index]) || Factors.BaseColor.Values[Index] < 0.0f ||
+            !Math::IsFinite(Factors.EmissiveFactor.Values[Index]) || Factors.EmissiveFactor.Values[Index] < 0.0f)
+        {
+            return false;
+        }
+    }
+    if (!Math::IsFinite(Factors.MetallicFactor) || Factors.MetallicFactor < 0.0f || Factors.MetallicFactor > 1.0f ||
+        !Math::IsFinite(Factors.RoughnessFactor) || Factors.RoughnessFactor < 0.0f || Factors.RoughnessFactor > 1.0f ||
+        !Math::IsFinite(Factors.NormalScale) || Factors.NormalScale < 0.0f ||
+        !Math::IsFinite(Factors.OcclusionStrength) || Factors.OcclusionStrength < 0.0f || Factors.OcclusionStrength > 1.0f)
+    {
+        return false;
+    }
+    void* const Mapping = Material.MaterialUniformBuffer->Map(0, sizeof(FMaterialUniforms));
+    if (Mapping == nullptr)
+    {
+        return false;
+    }
+    FMaterialUniforms Uniforms;
+    Uniforms.BaseColorFactor = Math::Vector4f(Factors.BaseColor.Values[0], Factors.BaseColor.Values[1], Factors.BaseColor.Values[2], Material.bHasNormalTexture ? 1.0f : 0.0f);
+    Uniforms.PBRFactors = Math::Vector4f(Factors.MetallicFactor, Factors.RoughnessFactor, Factors.NormalScale, Factors.OcclusionStrength);
+    Uniforms.EmissiveFactor = Math::Vector4f(Factors.EmissiveFactor.Values[0], Factors.EmissiveFactor.Values[1], Factors.EmissiveFactor.Values[2], 0.0f);
+    std::memcpy(Mapping, &Uniforms, sizeof(Uniforms));
+    Material.MaterialUniformBuffer->Unmap();
+    Material.PBRFactors = Factors;
+    Material.BaseColor = Math::Vector4f(Factors.BaseColor.Values[0], Factors.BaseColor.Values[1], Factors.BaseColor.Values[2], 1.0f);
+    return true;
 }
 
 } // namespace LE

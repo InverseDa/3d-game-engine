@@ -128,6 +128,76 @@ static VkPolygonMode ToVkPolygonMode(EFillMode Mode)
     return Mode == EFillMode::Wireframe ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
 }
 
+static VkBlendFactor ToVkBlendFactor(EBlendFactor Factor)
+{
+    switch (Factor)
+    {
+    case EBlendFactor::Zero:
+        return VK_BLEND_FACTOR_ZERO;
+    case EBlendFactor::One:
+        return VK_BLEND_FACTOR_ONE;
+    case EBlendFactor::SrcColor:
+        return VK_BLEND_FACTOR_SRC_COLOR;
+    case EBlendFactor::OneMinusSrcColor:
+        return VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+    case EBlendFactor::DstColor:
+        return VK_BLEND_FACTOR_DST_COLOR;
+    case EBlendFactor::OneMinusDstColor:
+        return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+    case EBlendFactor::SrcAlpha:
+        return VK_BLEND_FACTOR_SRC_ALPHA;
+    case EBlendFactor::OneMinusSrcAlpha:
+        return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    case EBlendFactor::DstAlpha:
+        return VK_BLEND_FACTOR_DST_ALPHA;
+    case EBlendFactor::OneMinusDstAlpha:
+        return VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+    default:
+        return VK_BLEND_FACTOR_ONE;
+    }
+}
+
+static VkBlendOp ToVkBlendOp(EBlendOp Op)
+{
+    switch (Op)
+    {
+    case EBlendOp::Add:
+        return VK_BLEND_OP_ADD;
+    case EBlendOp::Subtract:
+        return VK_BLEND_OP_SUBTRACT;
+    case EBlendOp::ReverseSubtract:
+        return VK_BLEND_OP_REVERSE_SUBTRACT;
+    case EBlendOp::Min:
+        return VK_BLEND_OP_MIN;
+    case EBlendOp::Max:
+        return VK_BLEND_OP_MAX;
+    default:
+        return VK_BLEND_OP_ADD;
+    }
+}
+
+static VkColorComponentFlags ToVkColorWriteMask(const uint8 Mask)
+{
+    VkColorComponentFlags Flags = 0;
+    if ((Mask & 0x01u) != 0)
+    {
+        Flags |= VK_COLOR_COMPONENT_R_BIT;
+    }
+    if ((Mask & 0x02u) != 0)
+    {
+        Flags |= VK_COLOR_COMPONENT_G_BIT;
+    }
+    if ((Mask & 0x04u) != 0)
+    {
+        Flags |= VK_COLOR_COMPONENT_B_BIT;
+    }
+    if ((Mask & 0x08u) != 0)
+    {
+        Flags |= VK_COLOR_COMPONENT_A_BIT;
+    }
+    return Flags;
+}
+
 FVulkanRHIPipeline_Graphics::FVulkanRHIPipeline_Graphics(FVulkanRHIDevice* InDevice, const FRHIPipelineDesc_Graphics& InDesc) : TVulkanResourceBase<FRHIPipelineDesc_Graphics>(InDevice, InDesc)
 {
     if (this->Device == nullptr || this->Device->VkContext.LogicalDevice == VK_NULL_HANDLE)
@@ -321,11 +391,16 @@ FVulkanRHIPipeline_Graphics::FVulkanRHIPipeline_Graphics(FVulkanRHIDevice* InDev
     ColorBlendAttachments.Resize(this->Desc.RenderTargetCount);
     for (uint32 i = 0; i < this->Desc.RenderTargetCount; ++i)
     {
-        const bool bEnableBlendState = this->Desc.BlendState.bEnable ? VK_TRUE : VK_FALSE;
         VkPipelineColorBlendAttachmentState BlendAttachment{};
         {
-            BlendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT; // TODO: kodak
-            BlendAttachment.blendEnable = bEnableBlendState;
+            BlendAttachment.colorWriteMask = ToVkColorWriteMask(this->Desc.BlendState.ColorWriteMask);
+            BlendAttachment.blendEnable = this->Desc.BlendState.bEnable ? VK_TRUE : VK_FALSE;
+            BlendAttachment.srcColorBlendFactor = ToVkBlendFactor(this->Desc.BlendState.SrcColorFactor);
+            BlendAttachment.dstColorBlendFactor = ToVkBlendFactor(this->Desc.BlendState.DstColorFactor);
+            BlendAttachment.colorBlendOp = ToVkBlendOp(this->Desc.BlendState.ColorBlendOp);
+            BlendAttachment.srcAlphaBlendFactor = ToVkBlendFactor(this->Desc.BlendState.SrcAlphaFactor);
+            BlendAttachment.dstAlphaBlendFactor = ToVkBlendFactor(this->Desc.BlendState.DstAlphaFactor);
+            BlendAttachment.alphaBlendOp = ToVkBlendOp(this->Desc.BlendState.AlphaBlendOp);
         }
         ColorBlendAttachments[i] = BlendAttachment;
     }

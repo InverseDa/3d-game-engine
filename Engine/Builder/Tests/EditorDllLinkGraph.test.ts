@@ -8,6 +8,8 @@ import DemoApplicationBuild from "../../Source/Runtime/DemoApplication/Build.ts"
 import RendererBuild from "../../Source/Runtime/Renderer/Build.ts";
 import WorldBuild from "../../Source/Runtime/World/Build.ts";
 import WorldRendererBuild from "../../Source/Runtime/WorldRenderer/Build.ts";
+import { ModuleLoader } from "../Source/Discovery/ModuleLoader.ts";
+import { CreateLegacyTargetDescriptor } from "../Source/Configuration/Target.ts";
 import { NinjaBackend } from "../Source/Backend/NinjaBackend.ts";
 import { APIMacroName } from "../Source/Build/APIMacro.ts";
 import { IRBuilder } from "../Source/Build/IRBuilder.ts";
@@ -387,4 +389,84 @@ Test("Vulkan buffer creation honors the usage bitmask used by indexed meshes", a
         "buffer creation must translate the UsageFlag bitmask");
     Assert.doesNotMatch(Source, /ToVkBufferUsage\(InDesc\.Usage\)/,
         "legacy single Usage must not silently turn IndexBuffer into VertexBuffer");
+});
+
+Test("Game and Runtime modules never depend on ImGui, EditorCore, or EditorView", async () => {
+    const SourceRoot = Path.resolve(import.meta.dirname, "..", "..", "Source");
+    const Modules = await new ModuleLoader(SourceRoot).DiscoverModules();
+    const EditorOnlyModules = new Set(["ImGui", "EditorCore", "EditorView"]);
+
+    // 1. In TargetType.Game, ImGui / EditorCore / EditorView must have OutputType.None
+    //    and Launch's link/compile dependency closures must contain none of them.
+    const GameTarget: Target = {
+        Platform: Platform.Win64,
+        Optimization: Optimization.Debug,
+        TargetType: TargetType.Game,
+    };
+    const GameBuildTarget = ResolveTarget(
+        CreateLegacyTargetDescriptor(Modules.map((Module) => Module.Descriptor.Name)),
+        GameTarget,
+    );
+    const GameGraph = new DependencyGraph(Modules, GameBuildTarget);
+    GameGraph.Build();
+    for (const Name of EditorOnlyModules) {
+        const Resolved = GameGraph.Get(Name);
+        if (Resolved) {
+            Assert.equal(Resolved.Configuration.Output, OutputType.None, `${Name} must not build in Game target`);
+        }
+    }
+    const LaunchGame = GameGraph.Get("Launch");
+    Assert.ok(LaunchGame);
+    for (const Dep of [
+        ...GameGraph.GetCompileDependencyClosure(LaunchGame),
+        ...GameGraph.GetLinkDependencyClosure(LaunchGame),
+    ]) {
+        Assert.equal(EditorOnlyModules.has(Dep.Instance.Descriptor.Name), false,
+            `LimitlessGame Launch must not depend on ${Dep.Instance.Descriptor.Name}`);
+    }
+
+    // 2. No Runtime module may declare a dependency on ImGui, EditorCore, or EditorView in Editor builds either.
+    const EditorTarget: Target = {
+        Platform: Platform.Win64,
+        Optimization: Optimization.Debug,
+        TargetType: TargetType.Editor,
+    };
+    const EditorBuildTarget = ResolveTarget(
+        CreateLegacyTargetDescriptor(Modules.map((Module) => Module.Descriptor.Name)),
+        EditorTarget,
+    );
+    const EditorGraph = new DependencyGraph(Modules, EditorBuildTarget);
+    EditorGraph.Build();
+    for (const Module of Modules) {
+        const Rel = Path.relative(SourceRoot, Module.SourceRoot).replace(/\\/g, "/");
+        if (!Rel.startsWith("Runtime/") || Module.Descriptor.Name === "Launch") {
+            continue;
+        }
+        const Resolved = EditorGraph.Get(Module.Descriptor.Name);
+        Assert.ok(Resolved);
+        for (const Dep of EditorGraph.GetCompileDependencyClosure(Resolved)) {
+            Assert.equal(EditorOnlyModules.has(Dep.Instance.Descriptor.Name), false,
+                `Runtime module ${Module.Descriptor.Name} must not depend on ${Dep.Instance.Descriptor.Name}`);
+        }
+    }
+
+    // 3. EditorCore must have zero ImGui dependency in Build.ts and source tree.
+    const EditorCore = EditorGraph.Get("EditorCore");
+    Assert.ok(EditorCore);
+    for (const Dep of EditorGraph.GetCompileDependencyClosure(EditorCore)) {
+        Assert.notEqual(Dep.Instance.Descriptor.Name, "ImGui", "EditorCore must not depend on ImGui");
+        Assert.notEqual(Dep.Instance.Descriptor.Name, "EditorView", "EditorCore must not depend on EditorView");
+    }
+    const Pending = [Path.join(SourceRoot, "Editor", "EditorCore")];
+    while (Pending.length > 0) {
+        const Directory = Pending.pop()!;
+        for (const Entry of await Fs.readdir(Directory, { withFileTypes: true })) {
+            const EntryPath = Path.join(Directory, Entry.name);
+            if (Entry.isDirectory()) Pending.push(EntryPath);
+            else if (/\.(?:h|hpp|cpp|cc|cxx)$/.test(Entry.name)) {
+                const Text = await Fs.readFile(EntryPath, "utf-8");
+                Assert.doesNotMatch(Text, /#\s*include\s*[<"]imgui/i, `${EntryPath} must not include ImGui`);
+            }
+        }
+    }
 });

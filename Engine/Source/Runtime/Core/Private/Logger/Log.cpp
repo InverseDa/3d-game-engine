@@ -2,10 +2,12 @@
 
 #include <spdlog/pattern_formatter.h>
 #include <spdlog/spdlog.h>
+#include <spdlog/sinks/base_sink.h>
 #include <spdlog/sinks/basic_file_sink.h>
 #include <spdlog/sinks/stdout_sinks.h>
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -15,6 +17,130 @@
 
 namespace LE
 {
+
+namespace
+{
+
+struct FRegisteredLogListener
+{
+    FLogListenerHandle Handle = InvalidLogListenerHandle;
+    FLogListenerCallback Callback = nullptr;
+    void* UserData = nullptr;
+};
+
+LogLevel SpdlogLevelToEngine(const spdlog::level::level_enum Level) noexcept
+{
+    switch (Level)
+    {
+    case spdlog::level::trace:
+    case spdlog::level::debug:
+        return LogLevel::Trace;
+    case spdlog::level::info:
+        return LogLevel::Info;
+    case spdlog::level::warn:
+        return LogLevel::Warn;
+    case spdlog::level::err:
+        return LogLevel::Error;
+    case spdlog::level::critical:
+        return LogLevel::Fatal;
+    default:
+        return LogLevel::Info;
+    }
+}
+
+class FListenerDispatchSink final : public spdlog::sinks::base_sink<std::mutex>
+{
+public:
+    FLogListenerHandle Add(const FLogListenerCallback Callback, void* const UserData) noexcept
+    {
+        if (Callback == nullptr)
+        {
+            return InvalidLogListenerHandle;
+        }
+        try
+        {
+            std::lock_guard<std::mutex> Lock(ListenerMutex);
+            const FLogListenerHandle Handle = NextHandle++;
+            Listeners.push_back({Handle, Callback, UserData});
+            return Handle;
+        }
+        catch (...)
+        {
+            return InvalidLogListenerHandle;
+        }
+    }
+
+    void Remove(const FLogListenerHandle Handle) noexcept
+    {
+        if (Handle == InvalidLogListenerHandle)
+        {
+            return;
+        }
+        std::lock_guard<std::mutex> Lock(ListenerMutex);
+        for (auto It = Listeners.begin(); It != Listeners.end(); ++It)
+        {
+            if (It->Handle == Handle)
+            {
+                Listeners.erase(It);
+                return;
+            }
+        }
+    }
+
+protected:
+    void sink_it_(const spdlog::details::log_msg& Msg) override
+    {
+        std::vector<FRegisteredLogListener> Snapshot;
+        {
+            std::lock_guard<std::mutex> Lock(ListenerMutex);
+            if (Listeners.empty())
+            {
+                return;
+            }
+            Snapshot = Listeners;
+        }
+
+        FLogEntry Entry;
+        Entry.Level = SpdlogLevelToEngine(Msg.level);
+        Entry.Category = StringView(Msg.logger_name.data(), Msg.logger_name.size());
+        Entry.Message = StringView(Msg.payload.data(), Msg.payload.size());
+        for (const FRegisteredLogListener& Listener : Snapshot)
+        {
+            if (Listener.Callback != nullptr)
+            {
+                Listener.Callback(Listener.UserData, Entry);
+            }
+        }
+    }
+
+    void flush_() override {}
+
+private:
+    std::mutex ListenerMutex;
+    std::vector<FRegisteredLogListener> Listeners;
+    FLogListenerHandle NextHandle = 1;
+};
+
+std::shared_ptr<FListenerDispatchSink>& GetListenerSink()
+{
+    static std::shared_ptr<FListenerDispatchSink> Instance = std::make_shared<FListenerDispatchSink>();
+    return Instance;
+}
+
+void EnsureSinkAttached(const std::shared_ptr<spdlog::logger>& Logger, const spdlog::sink_ptr& Sink)
+{
+    auto& Sinks = Logger->sinks();
+    for (const spdlog::sink_ptr& Existing : Sinks)
+    {
+        if (Existing.get() == Sink.get())
+        {
+            return;
+        }
+    }
+    Sinks.push_back(Sink);
+}
+
+} // namespace
 
 spdlog::logger* s_CoreLogger = nullptr;
 std::vector<spdlog::sink_ptr> s_Sinks;
@@ -135,7 +261,7 @@ void Log::Init()
     auto fileSink = std::make_shared<spdlog::sinks::basic_file_sink_mt>("Firefly.log", true);
     fileSink->set_formatter(makeFormatter("[%T] [%n] %q: %v"));
 
-    s_Sinks = {consoleSink, fileSink};
+    s_Sinks = {consoleSink, fileSink, GetListenerSink()};
 
     std::shared_ptr<spdlog::logger> CoreLogger = std::make_shared<spdlog::logger>("CORE", begin(s_Sinks), end(s_Sinks));
     spdlog::register_logger(CoreLogger);
@@ -144,11 +270,12 @@ void Log::Init()
     s_CoreLogger->flush_on(spdlog::level::trace);
 
     spdlog::apply_all([&](std::shared_ptr<spdlog::logger> l) {
-        if (l->sinks().empty())
+        for (const spdlog::sink_ptr& Sink : s_Sinks)
         {
-            l->sinks() = s_Sinks;
-            l->set_level(spdlog::level::trace);
+            EnsureSinkAttached(l, Sink);
         }
+        l->set_level(spdlog::level::trace);
+        l->flush_on(spdlog::level::trace);
     });
 }
 
@@ -165,13 +292,38 @@ spdlog::logger* Log::GetLoggerOrCreate(const StringView Name)
     auto logger = spdlog::get(name);
     if (logger)
     {
+        EnsureSinkAttached(logger, GetListenerSink());
         return logger.get();
     }
 
-    logger = std::make_shared<spdlog::logger>(name, begin(s_Sinks), end(s_Sinks));
+    if (s_Sinks.empty())
+    {
+        spdlog::sink_ptr ListenerSink = GetListenerSink();
+        logger = std::make_shared<spdlog::logger>(name, ListenerSink);
+    }
+    else
+    {
+        logger = std::make_shared<spdlog::logger>(name, begin(s_Sinks), end(s_Sinks));
+    }
     spdlog::register_logger(logger);
     logger->set_level(spdlog::level::trace);
     logger->flush_on(spdlog::level::trace);
     return logger.get();
+}
+
+FLogListenerHandle Log::AddListener(const FLogListenerCallback Callback, void* const UserData) noexcept
+{
+    auto& Sink = GetListenerSink();
+    const FLogListenerHandle Handle = Sink->Add(Callback, UserData);
+    if (Handle != InvalidLogListenerHandle)
+    {
+        spdlog::apply_all([&](std::shared_ptr<spdlog::logger> Logger) { EnsureSinkAttached(Logger, Sink); });
+    }
+    return Handle;
+}
+
+void Log::RemoveListener(const FLogListenerHandle Handle) noexcept
+{
+    GetListenerSink()->Remove(Handle);
 }
 }

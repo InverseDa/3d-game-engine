@@ -18,6 +18,8 @@ struct FPostProcessPassResources
     FRHITextureView* BackBufferView = nullptr;
     FRHIPipeline_Graphics* Pipeline = nullptr;
     FRHIBindGroup* BindGroup = nullptr;
+    const char* OutputResourceName = "BackBuffer";
+    bool bMarkOutput = true;
 };
 
 class RENDERER_API FPostProcessPass final : public IRenderPass

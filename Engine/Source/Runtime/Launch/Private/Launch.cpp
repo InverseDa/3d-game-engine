@@ -1,6 +1,10 @@
 #include "CoreMinimal.h"
 #include "Application/EngineLoop.h"
+#if defined(LIMITLESS_EDITOR_TARGET) && LIMITLESS_EDITOR_TARGET
+#include "EditorView/EditorApplication.h"
+#else
 #include "DemoApplication/DemoApplication.h"
+#endif
 
 namespace LE
 {
@@ -11,7 +15,11 @@ int32 GuardedMain()
 
     int32 ExitCode = -1;
     {
+#if defined(LIMITLESS_EDITOR_TARGET) && LIMITLESS_EDITOR_TARGET
+        FApplicationPtr Application = CreateEditorApplication();
+#else
         FApplicationPtr Application = CreateDemoApplication();
+#endif
         if (Application)
         {
             FEngineLoop EngineLoop;

@@ -41,7 +41,8 @@ void FSceneRenderPipeline::BuildPasses(const FRendererFrameContext& FrameContext
     if (!Impl || !FBasePass::IsConfigurationValid(Impl->Desc.BasePassResources, RenderScene) ||
         !FPostProcessPass::IsConfigurationValid(Impl->Desc.PostProcessResources) ||
         (Impl->Desc.ShadowPass != nullptr && !OutPlan.Passes.TryPushBack(Impl->Desc.ShadowPass)) ||
-        !OutPlan.Passes.TryPushBack(&Impl->BasePass) || !OutPlan.Passes.TryPushBack(&Impl->PostProcessPass))
+        !OutPlan.Passes.TryPushBack(&Impl->BasePass) || !OutPlan.Passes.TryPushBack(&Impl->PostProcessPass) ||
+        (Impl->Desc.CanvasPass != nullptr && !OutPlan.Passes.TryPushBack(Impl->Desc.CanvasPass)))
     {
         OutPlan.Reset();
     }

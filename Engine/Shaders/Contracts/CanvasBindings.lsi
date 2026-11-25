@@ -1,0 +1,17 @@
+#ifndef LE_SHADER_CONTRACTS_CANVAS_BINDINGS_LSI
+#define LE_SHADER_CONTRACTS_CANVAS_BINDINGS_LSI
+
+struct FCanvasConstants
+{
+    float2 Scale;
+    float2 Translate;
+    uint Flags; // bit 0: decode vertex RGB from SRGB to linear
+};
+
+[[vk::push_constant]]
+ConstantBuffer<FCanvasConstants> CanvasConstants;
+
+[[vk::binding(0, 0)]] Texture2D CanvasTexture : register(t0, space0);
+[[vk::binding(1, 0)]] SamplerState CanvasSampler : register(s1, space0);
+
+#endif

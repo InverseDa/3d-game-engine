@@ -1,4 +1,7 @@
+#include "Containers/String.h"
+#include "Logger/Log.h"
 #include "Platform/PlatformEvents.h"
+#include "RHI/RHIDescription.h"
 
 #include <cstdio>
 #include <utility>
@@ -130,6 +133,79 @@ bool TestReloadInput(EPlatformKey ReloadKey, EPlatformKey OtherReloadKey)
     return bSuccess;
 }
 
+bool TestGuiEventsAndLogListenerAndBlendState()
+{
+    bool bSuccess = true;
+
+    // 1. GUI pointer / wheel / text / focus events preserve FIFO ordering without disturbing WASD capture
+    FPlatformEventQueue Queue;
+    FPlatformEvent Pos{EPlatformEventType::MousePosition, 1};
+    Pos.MouseX = 320;
+    Pos.MouseY = 180;
+    FPlatformEvent Click{EPlatformEventType::MouseButtonPressed, 1};
+    Click.MouseButton = EPlatformMouseButton::Left;
+    Click.MouseX = 320;
+    Click.MouseY = 180;
+    FPlatformEvent Wheel{EPlatformEventType::MouseScrolled, 1};
+    Wheel.WheelDeltaY = 1.5f;
+    FPlatformEvent Char{EPlatformEventType::TextInput, 1};
+    Char.Codepoint = static_cast<uint32>('A');
+    FPlatformEvent FocusLost{EPlatformEventType::FocusChanged, 1};
+    FocusLost.bFocused = false;
+    Queue.Push(Pos);
+    Queue.Push(Click);
+    Queue.Push(Wheel);
+    Queue.Push(Char);
+    Queue.Push(FocusLost);
+
+    FPlatformWindowInput Input;
+    FPlatformEvent Polled;
+    bSuccess &= ExpectInput(Queue.Poll(Polled) && Polled.Type == EPlatformEventType::MousePosition && Polled.MouseX == 320 && Polled.MouseY == 180, "mouse position event round-trips");
+    Input.Apply(1, Polled);
+    bSuccess &= ExpectInput(Queue.Poll(Polled) && Polled.Type == EPlatformEventType::MouseButtonPressed && Polled.MouseButton == EPlatformMouseButton::Left, "mouse button event round-trips");
+    Input.Apply(1, Polled);
+    bSuccess &= ExpectInput(Queue.Poll(Polled) && Polled.Type == EPlatformEventType::MouseScrolled && Polled.WheelDeltaY == 1.5f, "mouse wheel event round-trips");
+    Input.Apply(1, Polled);
+    bSuccess &= ExpectInput(Queue.Poll(Polled) && Polled.Type == EPlatformEventType::TextInput && Polled.Codepoint == static_cast<uint32>('A'), "text input codepoint event round-trips");
+    Input.Apply(1, Polled);
+    bSuccess &= ExpectInput(Queue.Poll(Polled) && Polled.Type == EPlatformEventType::FocusChanged && !Polled.bFocused, "focus lost event round-trips");
+    Input.Apply(1, Polled);
+    bSuccess &= ExpectInput(!Input.GetFrame().bMouseCaptured && Input.GetFrame().MouseDeltaX == 0 && Input.GetFrame().MouseDeltaY == 0, "GUI events without capture never inject camera motion");
+
+    // 2. Core Log::AddListener / RemoveListener thread-safe callback test
+    struct FLogCapture
+    {
+        uint32 Count = 0;
+        LogLevel LastLevel = LogLevel::Trace;
+        String LastCategory;
+        String LastMessage;
+    } Capture;
+
+    auto Callback = [](void* UserData, const FLogEntry& Entry) {
+        auto* const Self = static_cast<FLogCapture*>(UserData);
+        if (Entry.Category == StringView("TestLogListener"))
+        {
+            ++Self->Count;
+            Self->LastLevel = Entry.Level;
+            Self->LastCategory.TryAssign(Entry.Category);
+            Self->LastMessage.TryAssign(Entry.Message);
+        }
+    };
+    const FLogListenerHandle Handle = Log::AddListener(Callback, &Capture);
+    bSuccess &= ExpectInput(Handle != InvalidLogListenerHandle && Log::AddListener(nullptr, nullptr) == InvalidLogListenerHandle, "Log::AddListener validates callback and returns valid handle");
+    auto* const TestLogger = Log::GetLoggerOrCreate("TestLogListener");
+    LE_LOG(TestLogger, Warn, "hello editor {}", 42);
+    bSuccess &= ExpectInput(Capture.Count == 1 && Capture.LastLevel == LogLevel::Warn && Capture.LastCategory == StringView("TestLogListener") && Capture.LastMessage == StringView("hello editor 42"), "Log listener receives formatted message and level");
+    Log::RemoveListener(Handle);
+    LE_LOG(TestLogger, Error, "after remove");
+    bSuccess &= ExpectInput(Capture.Count == 1, "Log::RemoveListener stops further notifications");
+
+    // 3. RHI FRHIBlendStateDesc defaults
+    FRHIBlendStateDesc Blend;
+    bSuccess &= ExpectInput(!Blend.bEnable && Blend.SrcColorFactor == EBlendFactor::SrcAlpha && Blend.DstColorFactor == EBlendFactor::OneMinusSrcAlpha && Blend.ColorBlendOp == EBlendOp::Add && Blend.SrcAlphaFactor == EBlendFactor::One && Blend.DstAlphaFactor == EBlendFactor::OneMinusSrcAlpha && Blend.AlphaBlendOp == EBlendOp::Add && Blend.ColorWriteMask == 0x0Fu, "RHI blend state defaults to standard alpha blending when enabled");
+    return bSuccess;
+}
+
 } // namespace
 
 bool RunPlatformInputTests()
@@ -139,7 +215,8 @@ bool RunPlatformInputTests()
     const bool bSceneReload = TestReloadInput(EPlatformKey::F5, EPlatformKey::F6);
     const bool bAssetRefresh = TestReloadInput(EPlatformKey::F6, EPlatformKey::F5);
     const bool bShaderPreview = TestReloadInput(EPlatformKey::F7, EPlatformKey::F6);
-    return bWindowInput && bEventQueue && bSceneReload && bAssetRefresh && bShaderPreview;
+    const bool bGuiAndLogAndBlend = TestGuiEventsAndLogListenerAndBlendState();
+    return bWindowInput && bEventQueue && bSceneReload && bAssetRefresh && bShaderPreview && bGuiAndLogAndBlend;
 }
 
 } // namespace LE

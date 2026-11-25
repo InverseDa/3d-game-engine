@@ -65,6 +65,8 @@ Test("Demo shader actions stage each Vulkan shader and declare just its transiti
         PostProcessVS: [],
         PostProcessPS: ["ColorSpace.lsi", "PostProcessBindings.lsi"],
         ShadowDepthVS: ["Math.lsi"],
+        CanvasVS: ["CanvasBindings.lsi"],
+        CanvasPS: ["CanvasBindings.lsi", "ColorSpace.lsi"],
     };
     for (const BuildTarget of [
         { Platform: Platform.Win64, Optimization: Optimization.Debug, TargetType: TargetType.Game },
@@ -74,7 +76,7 @@ Test("Demo shader actions stage each Vulkan shader and declare just its transiti
         const Configuration = CreateModuleConfiguration();
         new DemoApplicationBuild().Configure(BuildTarget, Configuration);
         const Actions = Configuration.CustomActions.filter((Action) => Action.Id.startsWith("CompileShader_"));
-        Assert.equal(Actions.length, 5);
+        Assert.equal(Actions.length, 7);
         for (const [Name, Includes] of Object.entries(Expected)) {
             const Action = Actions.find((Candidate) => Candidate.Id === `CompileShader_${Name}`);
             Assert.ok(Action);

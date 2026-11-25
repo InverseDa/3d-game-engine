@@ -62,6 +62,8 @@ public:
     bool TryCreateEntity(FSceneEntityId Id, FEntity& OutEntity) noexcept;
     bool TryFindEntity(FSceneEntityId Id, FEntity& OutEntity) const noexcept;
     bool TryGetEntityId(FEntity Entity, FSceneEntityId& OutId) const noexcept;
+    Span<const FEntity> GetEntities() const noexcept { return Identities.GetEntities(); }
+    Span<const FSceneEntityId> GetEntityIds() const noexcept { return Identities.GetComponents(); }
 
 private:
     friend SCENE_API ESceneOperationResult RestoreScene(const FSceneDocument&, const FSceneAssetResolver&, UniquePtr<FScene>&, FSceneOperationDiagnostic*, IAllocator&) noexcept;

@@ -13,26 +13,97 @@ namespace LE
 
 namespace
 {
-EPlatformKey GetPlatformKey(const WPARAM VirtualKey) noexcept
+EPlatformKey GetPlatformKey(const WPARAM VirtualKey, const LPARAM KeyFlags) noexcept
 {
+    const bool bExtended = (KeyFlags & (LPARAM{1} << 24)) != 0;
+    const UINT ScanCode = static_cast<UINT>((KeyFlags >> 16) & 0xFFu);
     switch (VirtualKey)
     {
-    case 'W':
-        return EPlatformKey::W;
-    case 'A':
-        return EPlatformKey::A;
-    case 'S':
-        return EPlatformKey::S;
-    case 'D':
-        return EPlatformKey::D;
-    case VK_F5:
-        return EPlatformKey::F5;
-    case VK_F6:
-        return EPlatformKey::F6;
-    case VK_F7:
-        return EPlatformKey::F7;
-    default:
-        return EPlatformKey::Unknown;
+    case 'A': return EPlatformKey::A;
+    case 'B': return EPlatformKey::B;
+    case 'C': return EPlatformKey::C;
+    case 'D': return EPlatformKey::D;
+    case 'E': return EPlatformKey::E;
+    case 'F': return EPlatformKey::F;
+    case 'G': return EPlatformKey::G;
+    case 'H': return EPlatformKey::H;
+    case 'I': return EPlatformKey::I;
+    case 'J': return EPlatformKey::J;
+    case 'K': return EPlatformKey::K;
+    case 'L': return EPlatformKey::L;
+    case 'M': return EPlatformKey::M;
+    case 'N': return EPlatformKey::N;
+    case 'O': return EPlatformKey::O;
+    case 'P': return EPlatformKey::P;
+    case 'Q': return EPlatformKey::Q;
+    case 'R': return EPlatformKey::R;
+    case 'S': return EPlatformKey::S;
+    case 'T': return EPlatformKey::T;
+    case 'U': return EPlatformKey::U;
+    case 'V': return EPlatformKey::V;
+    case 'W': return EPlatformKey::W;
+    case 'X': return EPlatformKey::X;
+    case 'Y': return EPlatformKey::Y;
+    case 'Z': return EPlatformKey::Z;
+    case '0': return EPlatformKey::Digit0;
+    case '1': return EPlatformKey::Digit1;
+    case '2': return EPlatformKey::Digit2;
+    case '3': return EPlatformKey::Digit3;
+    case '4': return EPlatformKey::Digit4;
+    case '5': return EPlatformKey::Digit5;
+    case '6': return EPlatformKey::Digit6;
+    case '7': return EPlatformKey::Digit7;
+    case '8': return EPlatformKey::Digit8;
+    case '9': return EPlatformKey::Digit9;
+    case VK_TAB: return EPlatformKey::Tab;
+    case VK_LEFT: return EPlatformKey::Left;
+    case VK_RIGHT: return EPlatformKey::Right;
+    case VK_UP: return EPlatformKey::Up;
+    case VK_DOWN: return EPlatformKey::Down;
+    case VK_PRIOR: return EPlatformKey::PageUp;
+    case VK_NEXT: return EPlatformKey::PageDown;
+    case VK_HOME: return EPlatformKey::Home;
+    case VK_END: return EPlatformKey::End;
+    case VK_INSERT: return EPlatformKey::Insert;
+    case VK_DELETE: return EPlatformKey::Delete;
+    case VK_BACK: return EPlatformKey::Backspace;
+    case VK_SPACE: return EPlatformKey::Space;
+    case VK_RETURN: return EPlatformKey::Enter;
+    case VK_ESCAPE: return EPlatformKey::Escape;
+    case VK_CONTROL: return bExtended ? EPlatformKey::RightCtrl : EPlatformKey::LeftCtrl;
+    case VK_LCONTROL: return EPlatformKey::LeftCtrl;
+    case VK_RCONTROL: return EPlatformKey::RightCtrl;
+    case VK_SHIFT:
+        return MapVirtualKeyA(ScanCode, MAPVK_VSC_TO_VK_EX) == VK_RSHIFT ? EPlatformKey::RightShift : EPlatformKey::LeftShift;
+    case VK_LSHIFT: return EPlatformKey::LeftShift;
+    case VK_RSHIFT: return EPlatformKey::RightShift;
+    case VK_MENU: return bExtended ? EPlatformKey::RightAlt : EPlatformKey::LeftAlt;
+    case VK_LMENU: return EPlatformKey::LeftAlt;
+    case VK_RMENU: return EPlatformKey::RightAlt;
+    case VK_F1: return EPlatformKey::F1;
+    case VK_F2: return EPlatformKey::F2;
+    case VK_F3: return EPlatformKey::F3;
+    case VK_F4: return EPlatformKey::F4;
+    case VK_F5: return EPlatformKey::F5;
+    case VK_F6: return EPlatformKey::F6;
+    case VK_F7: return EPlatformKey::F7;
+    case VK_F8: return EPlatformKey::F8;
+    case VK_F9: return EPlatformKey::F9;
+    case VK_F10: return EPlatformKey::F10;
+    case VK_F11: return EPlatformKey::F11;
+    case VK_F12: return EPlatformKey::F12;
+    case VK_OEM_MINUS: return EPlatformKey::Minus;
+    case VK_OEM_PLUS: return EPlatformKey::Equal;
+    case VK_OEM_PERIOD: return EPlatformKey::Period;
+    case VK_OEM_COMMA: return EPlatformKey::Comma;
+    case VK_OEM_2: return EPlatformKey::Slash;
+    case VK_OEM_1: return EPlatformKey::Semicolon;
+    case VK_OEM_7: return EPlatformKey::Apostrophe;
+    case VK_OEM_4: return EPlatformKey::LeftBracket;
+    case VK_OEM_6: return EPlatformKey::RightBracket;
+    case VK_OEM_5: return EPlatformKey::Backslash;
+    case VK_OEM_3: return EPlatformKey::GraveAccent;
+    default: return EPlatformKey::Unknown;
     }
 }
 
@@ -42,7 +113,7 @@ void DestroyPlatformWindow(void*, FPlatformWindow* const Window) noexcept
 }
 }
 
-FWindowsPlatformWindow::FWindowsPlatformWindow(const FPlatformWindowDesc& Description) : Width(Description.Width), Height(Description.Height), bInputEnabled(Description.bEnableInput)
+FWindowsPlatformWindow::FWindowsPlatformWindow(const FPlatformWindowDesc& Description) : Width(Description.Width), Height(Description.Height), bInputEnabled(Description.bEnableInput), bAutoCaptureRightButton(Description.bAutoCaptureRightButton)
 {
     WNDCLASSEXA WindowClass = {};
     WindowClass.cbSize = sizeof(WNDCLASSEXA);
@@ -135,7 +206,7 @@ bool FWindowsPlatformWindow::CanReceiveInput() const noexcept
 
 void FWindowsPlatformWindow::HandleKey(const EPlatformEventType Type, const WPARAM VirtualKey, const LPARAM KeyFlags)
 {
-    const EPlatformKey Key = GetPlatformKey(VirtualKey);
+    const EPlatformKey Key = GetPlatformKey(VirtualKey, KeyFlags);
     if (CanReceiveInput() && Key != EPlatformKey::Unknown)
     {
         FPlatformEvent Event{Type};
@@ -143,6 +214,78 @@ void FWindowsPlatformWindow::HandleKey(const EPlatformEventType Type, const WPAR
         constexpr LPARAM PreviousKeyStateBit = LPARAM{1} << 30;
         Event.bRepeat = Type == EPlatformEventType::KeyPressed && (KeyFlags & PreviousKeyStateBit) != 0;
         PushEvent(Event);
+    }
+}
+
+void FWindowsPlatformWindow::HandleMouseButton(const EPlatformEventType Type, const EPlatformMouseButton Button, const LPARAM LParam)
+{
+    if (!bInputEnabled || bCloseRequested || bMinimized || Width == 0 || Height == 0)
+    {
+        return;
+    }
+    FPlatformEvent Event{Type};
+    Event.MouseButton = Button;
+    Event.MouseX = static_cast<int32>(static_cast<short>(LOWORD(LParam)));
+    Event.MouseY = static_cast<int32>(static_cast<short>(HIWORD(LParam)));
+    PushEvent(Event);
+}
+
+void FWindowsPlatformWindow::HandleMousePosition(const LPARAM LParam)
+{
+    if (!bInputEnabled || bCloseRequested || bMinimized || Width == 0 || Height == 0)
+    {
+        return;
+    }
+    FPlatformEvent Event{EPlatformEventType::MousePosition};
+    Event.MouseX = static_cast<int32>(static_cast<short>(LOWORD(LParam)));
+    Event.MouseY = static_cast<int32>(static_cast<short>(HIWORD(LParam)));
+    PushEvent(Event);
+}
+
+void FWindowsPlatformWindow::HandleMouseWheel(const WPARAM WParam, const bool bHorizontal)
+{
+    if (!CanReceiveInput())
+    {
+        return;
+    }
+    const float Delta = static_cast<float>(GET_WHEEL_DELTA_WPARAM(WParam)) / static_cast<float>(WHEEL_DELTA);
+    FPlatformEvent Event{EPlatformEventType::MouseScrolled};
+    if (bHorizontal)
+    {
+        Event.WheelDeltaX = Delta;
+    }
+    else
+    {
+        Event.WheelDeltaY = Delta;
+    }
+    PushEvent(Event);
+}
+
+void FWindowsPlatformWindow::HandleChar(const WPARAM WParam)
+{
+    if (!CanReceiveInput())
+    {
+        return;
+    }
+    const uint32 Codepoint = static_cast<uint32>(WParam);
+    if (Codepoint < 0x20u || Codepoint == 0x7Fu)
+    {
+        return;
+    }
+    FPlatformEvent Event{EPlatformEventType::TextInput};
+    Event.Codepoint = Codepoint;
+    PushEvent(Event);
+}
+
+void FWindowsPlatformWindow::SetMouseCapture(const bool bCapture)
+{
+    if (bCapture)
+    {
+        BeginMouseCapture();
+    }
+    else
+    {
+        EndMouseCapture();
     }
 }
 
@@ -323,6 +466,9 @@ LRESULT CALLBACK FWindowsPlatformWindow::WndProc(const HWND WindowHandle, const 
         if (Window != nullptr)
         {
             Window->bHasFocus = true;
+            FPlatformEvent FocusEvent{EPlatformEventType::FocusChanged};
+            FocusEvent.bFocused = true;
+            Window->PushEvent(FocusEvent);
         }
         break;
 
@@ -330,6 +476,9 @@ LRESULT CALLBACK FWindowsPlatformWindow::WndProc(const HWND WindowHandle, const 
         if (Window != nullptr)
         {
             Window->bHasFocus = false;
+            FPlatformEvent FocusEvent{EPlatformEventType::FocusChanged};
+            FocusEvent.bFocused = false;
+            Window->PushEvent(FocusEvent);
             Window->CancelInput();
         }
         break;
@@ -342,6 +491,7 @@ LRESULT CALLBACK FWindowsPlatformWindow::WndProc(const HWND WindowHandle, const 
         break;
 
     case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
         if (Window != nullptr)
         {
             Window->HandleKey(EPlatformEventType::KeyPressed, WParam, LParam);
@@ -356,17 +506,78 @@ LRESULT CALLBACK FWindowsPlatformWindow::WndProc(const HWND WindowHandle, const 
         }
         break;
 
+    case WM_CHAR:
+        if (Window != nullptr)
+        {
+            Window->HandleChar(WParam);
+        }
+        break;
+
+    case WM_MOUSEMOVE:
+        if (Window != nullptr)
+        {
+            Window->HandleMousePosition(LParam);
+        }
+        break;
+
+    case WM_LBUTTONDOWN:
+        if (Window != nullptr)
+        {
+            Window->HandleMouseButton(EPlatformEventType::MouseButtonPressed, EPlatformMouseButton::Left, LParam);
+        }
+        break;
+
+    case WM_LBUTTONUP:
+        if (Window != nullptr)
+        {
+            Window->HandleMouseButton(EPlatformEventType::MouseButtonReleased, EPlatformMouseButton::Left, LParam);
+        }
+        break;
+
+    case WM_MBUTTONDOWN:
+        if (Window != nullptr)
+        {
+            Window->HandleMouseButton(EPlatformEventType::MouseButtonPressed, EPlatformMouseButton::Middle, LParam);
+        }
+        break;
+
+    case WM_MBUTTONUP:
+        if (Window != nullptr)
+        {
+            Window->HandleMouseButton(EPlatformEventType::MouseButtonReleased, EPlatformMouseButton::Middle, LParam);
+        }
+        break;
+
     case WM_RBUTTONDOWN:
         if (Window != nullptr)
         {
-            Window->BeginMouseCapture();
+            Window->HandleMouseButton(EPlatformEventType::MouseButtonPressed, EPlatformMouseButton::Right, LParam);
+            if (Window->bAutoCaptureRightButton)
+            {
+                Window->BeginMouseCapture();
+            }
         }
         break;
 
     case WM_RBUTTONUP:
         if (Window != nullptr)
         {
+            Window->HandleMouseButton(EPlatformEventType::MouseButtonReleased, EPlatformMouseButton::Right, LParam);
             Window->EndMouseCapture();
+        }
+        break;
+
+    case WM_MOUSEWHEEL:
+        if (Window != nullptr)
+        {
+            Window->HandleMouseWheel(WParam, false);
+        }
+        break;
+
+    case WM_MOUSEHWHEEL:
+        if (Window != nullptr)
+        {
+            Window->HandleMouseWheel(WParam, true);
         }
         break;
 

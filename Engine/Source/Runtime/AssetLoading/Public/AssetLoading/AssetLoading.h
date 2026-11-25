@@ -69,6 +69,7 @@ public:
     EAssetLoadResult Decode(FAssetId Id, FMaterialAssetData& Out, FAssetLoadDiagnostic* Diagnostic = nullptr) const noexcept;
     EAssetLoadResult Decode(FAssetId Id, FCpuTextureAsset& Out, FAssetLoadDiagnostic* Diagnostic = nullptr) const noexcept;
     std::size_t GetEntryCount() const noexcept;
+    bool TryGetEntryAt(std::size_t Index, FAssetCatalogEntry& Out) const noexcept;
 
 private:
     friend class FAssetLoadSession;

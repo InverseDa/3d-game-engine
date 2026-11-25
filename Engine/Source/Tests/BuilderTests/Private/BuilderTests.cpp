@@ -56,7 +56,9 @@ bool RunSceneTests();
 int RunSceneDocumentTests();
 int RunWorldRendererTests();
 int RunBasePassTests();
+bool RunCanvasPassTests();
 bool RunPlatformInputTests();
+bool RunEditorCoreTests();
 bool RunDemoCameraNavigationTests();
 }
 
@@ -3157,7 +3159,9 @@ int main(const int ArgCount, char** Arguments)
     FailureCount += LE::RunSceneDocumentTests();
     FailureCount += LE::RunWorldRendererTests();
     FailureCount += LE::RunBasePassTests();
+    FailureCount += LE::RunCanvasPassTests() ? 0 : 1;
     FailureCount += LE::RunPlatformInputTests() ? 0 : 1;
+    FailureCount += LE::RunEditorCoreTests() ? 0 : 1;
     FailureCount += LE::RunDemoCameraNavigationTests() ? 0 : 1;
     FailureCount += RunOwnershipTests();
     FailureCount += RunFunctionTests();

@@ -25,6 +25,7 @@ public:
     FPlatformWindowSize GetSize() const noexcept override { return {Width, Height}; }
     bool IsMinimized() const noexcept override { return bMinimized; }
     bool IsCloseRequested() const noexcept override { return bCloseRequested; }
+    void SetMouseCapture(bool bCapture) override;
 
 private:
     void PushEvent(FPlatformEvent Event);
@@ -32,6 +33,10 @@ private:
     void DrainPendingEvents(FPlatformEventQueue& OutEvents);
     bool CanReceiveInput() const noexcept;
     void HandleKey(EPlatformEventType Type, WPARAM VirtualKey, LPARAM KeyFlags);
+    void HandleMouseButton(EPlatformEventType Type, EPlatformMouseButton Button, LPARAM LParam);
+    void HandleMousePosition(LPARAM LParam);
+    void HandleMouseWheel(WPARAM WParam, bool bHorizontal);
+    void HandleChar(WPARAM WParam);
     void RegisterRawMouse();
     void UnregisterRawMouse();
     void HandleRawMouse(HRAWINPUT Input);
@@ -45,6 +50,7 @@ private:
     uint32 Width = 0;
     uint32 Height = 0;
     bool bInputEnabled = false;
+    bool bAutoCaptureRightButton = true;
     bool bHasFocus = false;
     bool bRawMouseRegistered = false;
     bool bMouseCaptured = false;

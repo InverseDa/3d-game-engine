@@ -8,7 +8,7 @@ import {
 import { readFileSync, readdirSync } from "node:fs";
 import * as Path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BasePassPixelShader, CreateVulkanShaderActions } from "../../../Builder/Source/Content/VulkanShaders.ts";
+import { CreateVulkanShaderActions, DefaultEngineVulkanShaders } from "../../../Builder/Source/Content/VulkanShaders.ts";
 
 export default class DemoApplicationBuild extends ModuleBuild {
     public readonly Name = "DemoApplication";
@@ -34,13 +34,7 @@ export default class DemoApplicationBuild extends ModuleBuild {
         );
         if (Target.TargetType === TargetType.Game || Target.TargetType === TargetType.Editor) {
             const ShaderRoot = fileURLToPath(new URL("../../../Shaders/", import.meta.url));
-            Configuration.CustomActions.push(...CreateVulkanShaderActions(ShaderRoot, [
-                { Name: "BasePassVS", Source: "Passes/BasePassVS.lsf", Stage: "vert", EntryPoint: "MainVS" },
-                BasePassPixelShader,
-                { Name: "PostProcessVS", Source: "Passes/PostProcessVS.lsf", Stage: "vert", EntryPoint: "MainVS" },
-                { Name: "PostProcessPS", Source: "Passes/PostProcessPS.lsf", Stage: "frag", EntryPoint: "MainPS" },
-                { Name: "ShadowDepthVS", Source: "Passes/ShadowDepthVS.lsf", Stage: "vert", EntryPoint: "MainVS" },
-            ]));
+            Configuration.CustomActions.push(...CreateVulkanShaderActions(ShaderRoot, DefaultEngineVulkanShaders));
         }
         if (Target.Platform === Platform.Win64 &&
             (Target.TargetType === TargetType.Game || Target.TargetType === TargetType.Editor)) {

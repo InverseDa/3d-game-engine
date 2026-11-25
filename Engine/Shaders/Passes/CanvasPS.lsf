@@ -1,0 +1,15 @@
+#include "../Common/ColorSpace.lsi"
+#include "../Contracts/CanvasBindings.lsi"
+
+struct PSInput
+{
+    [[vk::location(0)]] float2 UV : TEXCOORD0;
+    [[vk::location(1)]] float4 Color : COLOR0;
+};
+
+float4 MainPS(PSInput Input) : SV_Target0
+{
+    const float4 Texel = CanvasTexture.Sample(CanvasSampler, Input.UV);
+    const float3 VertexRGB = (CanvasConstants.Flags & 1u) != 0u ? SRGBToLinear(Input.Color.rgb) : Input.Color.rgb;
+    return float4(VertexRGB * Texel.rgb, Input.Color.a * Texel.a);
+}

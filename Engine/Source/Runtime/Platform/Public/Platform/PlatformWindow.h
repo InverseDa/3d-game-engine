@@ -15,6 +15,7 @@ struct FPlatformWindowDesc
     uint32 Height = 720;
     LE::StringView Title = "Limitless Engine";
     bool bEnableInput = false;
+    bool bAutoCaptureRightButton = true;
 };
 
 struct FPlatformWindowSize
@@ -36,6 +37,7 @@ public:
     virtual FPlatformWindowSize GetSize() const noexcept = 0;
     virtual bool IsMinimized() const noexcept = 0;
     virtual bool IsCloseRequested() const noexcept = 0;
+    virtual void SetMouseCapture(bool /*bCapture*/) {}
 
 protected:
     FPlatformWindow() noexcept;

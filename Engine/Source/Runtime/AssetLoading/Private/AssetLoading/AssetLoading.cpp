@@ -300,6 +300,16 @@ std::size_t FAssetCatalog::GetEntryCount() const noexcept
     return Index ? Index->Records.Size() : 0;
 }
 
+bool FAssetCatalog::TryGetEntryAt(const std::size_t EntryIndex, FAssetCatalogEntry& Out) const noexcept
+{
+    if (!Index || EntryIndex >= Index->Records.Size())
+    {
+        return false;
+    }
+    Out = Index->Records[EntryIndex].View();
+    return true;
+}
+
 EAssetLoadResult FAssetCatalog::Read(FAssetId Id, Array<uint8>& Out, FAssetLoadDiagnostic* Diagnostic) const noexcept
 {
     const std::size_t* Slot = Index ? Index->ById.Find(Id) : nullptr;

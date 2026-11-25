@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Containers/StringView.h"
+#include "Types/EngineTypes.h"
 
 #include <spdlog/common.h>
 #include <spdlog/spdlog.h>
@@ -24,6 +25,17 @@ enum class LogLevel
     Fatal,
 };
 
+struct FLogEntry
+{
+    LogLevel Level = LogLevel::Info;
+    StringView Category;
+    StringView Message;
+};
+
+using FLogListenerCallback = void (*)(void* UserData, const FLogEntry& Entry);
+using FLogListenerHandle = uint64;
+inline constexpr FLogListenerHandle InvalidLogListenerHandle = 0;
+
 class CORE_API Log
 {
 public:
@@ -32,6 +44,12 @@ public:
     // LE_SHUTDOWN/spdlog::shutdown; callers must not retain or use it after shutdown.
     static spdlog::logger* GetCoreLogger();
     static spdlog::logger* GetLoggerOrCreate(StringView Name);
+
+    // Registers a thread-safe log listener without exposing third-party sink types.
+    // Callbacks are invoked synchronously on the logging thread; listeners must be
+    // removed before their UserData is destroyed.
+    static FLogListenerHandle AddListener(FLogListenerCallback Callback, void* UserData) noexcept;
+    static void RemoveListener(FLogListenerHandle Handle) noexcept;
 };
 
 inline spdlog::level::level_enum LogLevelToSpdlog(LogLevel Level)

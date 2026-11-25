@@ -18,6 +18,16 @@ export const BasePassPixelShader = {
     EntryPoint: "MainPS",
 } as const;
 
+export const DefaultEngineVulkanShaders: readonly VulkanShader[] = [
+    { Name: "BasePassVS", Source: "Passes/BasePassVS.lsf", Stage: "vert", EntryPoint: "MainVS" },
+    BasePassPixelShader,
+    { Name: "PostProcessVS", Source: "Passes/PostProcessVS.lsf", Stage: "vert", EntryPoint: "MainVS" },
+    { Name: "PostProcessPS", Source: "Passes/PostProcessPS.lsf", Stage: "frag", EntryPoint: "MainPS" },
+    { Name: "ShadowDepthVS", Source: "Passes/ShadowDepthVS.lsf", Stage: "vert", EntryPoint: "MainVS" },
+    { Name: "CanvasVS", Source: "Passes/CanvasVS.lsf", Stage: "vert", EntryPoint: "MainVS" },
+    { Name: "CanvasPS", Source: "Passes/CanvasPS.lsf", Stage: "frag", EntryPoint: "MainPS" },
+];
+
 const CompilerAction = fileURLToPath(new URL("./CompileVulkanShader.ts", import.meta.url));
 const ActionSupport = fileURLToPath(import.meta.url);
 const BytecodeMagic = 0x07230203;

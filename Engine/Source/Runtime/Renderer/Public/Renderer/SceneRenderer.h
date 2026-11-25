@@ -9,6 +9,8 @@ namespace LE
 
 class FRenderAssetProvider;
 class FRenderScene;
+struct FCanvasDrawList;
+class FRHITextureView;
 
 struct FSceneShaderBytecode
 {
@@ -23,6 +25,8 @@ struct FSceneRenderShaders
     FSceneShaderBytecode PostProcessVertex;
     FSceneShaderBytecode PostProcessPixel;
     FSceneShaderBytecode ShadowDepthVertex;
+    FSceneShaderBytecode CanvasVertex;
+    FSceneShaderBytecode CanvasPixel;
 };
 
 struct FSceneRenderTargetDesc
@@ -52,16 +56,24 @@ public:
     bool Initialize(FRHIDevice& Device, const FSceneRenderShaders& Shaders, const FSceneRenderTargetDesc& Target);
     bool InitializeAssetProvider(FRenderAssetProvider& Provider) const noexcept;
     FSceneRenderTargetDesc GetTargetDesc() const noexcept;
+    FSceneRenderTargetDesc GetViewportDesc() const noexcept;
+    FRHITextureView* GetViewportTextureView() const noexcept;
 
     // A failed resize preserves the previous offscreen resources. A successful
     // resize retires them only after all submitted frame slots have drained.
     bool Resize(FRenderFrameScheduler& Scheduler, const FSceneRenderTargetDesc& Target);
+
+    // Resizes the offscreen scene + ViewportColor attachments independently of the
+    // swapchain when Canvas composition is enabled.
+    bool ResizeViewport(FRenderFrameScheduler& Scheduler, uint32 Width, uint32 Height);
+    void InvalidateCanvasTextureCache(FRenderFrameScheduler& Scheduler) noexcept;
 
     // Call between frames with this scene renderer's scheduler. The caller
     // validates bytecode compatibility with the current BasePass interface.
     // The renderer copies the bytecode and preserves the pipeline on failure.
     EBasePassPixelShaderInstallResult InstallBasePassPixelShader(FRenderFrameScheduler& Scheduler, const FSceneShaderBytecode& Bytecode);
     ERenderFrameRecordResult RecordFrame(FRenderFrameScope& Frame, FRHISwapchain& Swapchain, const FRenderScene& Scene);
+    ERenderFrameRecordResult RecordFrameWithCanvas(FRenderFrameScope& Frame, FRHISwapchain& Swapchain, const FRenderScene& Scene, const FCanvasDrawList& Canvas);
 
     // Drain submitted frames and release all asset providers before shutdown.
     void Shutdown() noexcept;

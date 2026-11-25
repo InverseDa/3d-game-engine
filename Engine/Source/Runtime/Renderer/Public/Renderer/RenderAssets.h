@@ -32,12 +32,24 @@ struct FMeshAsset
     }
 };
 
+struct FMaterialPBRFactors
+{
+    Math::Vector3f BaseColor{1.0f, 1.0f, 1.0f};
+    float MetallicFactor = 0.0f;
+    float RoughnessFactor = 1.0f;
+    float NormalScale = 1.0f;
+    float OcclusionStrength = 1.0f;
+    Math::Vector3f EmissiveFactor{0.0f, 0.0f, 0.0f};
+};
+
 struct FMaterialAsset
 {
     ERenderMeshPassMask PassMask = ERenderMeshPassMask::All;
     // BasePass is opaque: RGB may be HDR but must be finite and non-negative;
     // alpha is intentionally ignored and emitted as one.
     Math::Vector4f BaseColor{1.0f};
+    FMaterialPBRFactors PBRFactors;
+    FMaterialPBRFactors DefaultPBRFactors;
     FRHIBuffer* MaterialUniformBuffer = nullptr;
     FRHITexture* BaseColorTexture = nullptr;
     FRHITexture* MetallicRoughnessTexture = nullptr;
@@ -46,6 +58,7 @@ struct FMaterialAsset
     FRHITexture* EmissiveTexture = nullptr;
     FRHIBindGroup* MaterialBindGroup = nullptr;
     bool bRequiresUV = false;
+    bool bHasNormalTexture = false;
 
     bool HasColorTexture() const noexcept { return BaseColorTexture != nullptr; }
     bool HasAnyTexture() const noexcept

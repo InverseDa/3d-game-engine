@@ -29,10 +29,15 @@ inline constexpr uint32 MaterialTextureSlotCount = 5;
 inline constexpr uint32 PostProcessSet = 0;
 inline constexpr uint32 PostProcessSceneColorBinding = 0;
 inline constexpr uint32 PostProcessSamplerBinding = 1;
+
+inline constexpr uint32 CanvasSet = 0;
+inline constexpr uint32 CanvasTextureBinding = 0;
+inline constexpr uint32 CanvasSamplerBinding = 1;
 } // namespace ShaderBindings
 
 inline constexpr EPixelFormat SceneColorFormat = EPixelFormat::R16G16B16A16_FLOAT;
 inline constexpr EPixelFormat SceneDepthFormat = EPixelFormat::D32_FLOAT;
+inline constexpr EPixelFormat ViewportColorFormat = EPixelFormat::R8G8B8A8_SRGB;
 
 // Mirrors Engine/Shaders/Contracts/ViewBindings.lsi (Set 0, Binding 0).
 struct alignas(16) FViewUniforms
@@ -78,5 +83,18 @@ struct alignas(16) FObjectConstants
 static_assert(sizeof(FObjectConstants) == 112, "FObjectConstants must match ObjectConstants.lsi (112 bytes)");
 static_assert(offsetof(FObjectConstants, NormalToWorldRows) == 64);
 static_assert(std::is_trivially_copyable<FObjectConstants>::value);
+
+// Mirrors Engine/Shaders/Contracts/CanvasBindings.lsi (Push Constant, 20 bytes).
+struct FCanvasConstants
+{
+    Math::Vector2f Scale{0.0f, 0.0f};
+    Math::Vector2f Translate{0.0f, 0.0f};
+    uint32 Flags = 0; // bit 0: decode vertex RGB from SRGB to linear
+};
+
+static_assert(sizeof(FCanvasConstants) == 20, "FCanvasConstants must match CanvasBindings.lsi (20 bytes)");
+static_assert(offsetof(FCanvasConstants, Translate) == 8);
+static_assert(offsetof(FCanvasConstants, Flags) == 16);
+static_assert(std::is_trivially_copyable<FCanvasConstants>::value);
 
 } // namespace LE

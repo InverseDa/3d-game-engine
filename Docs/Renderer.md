@@ -313,9 +313,10 @@ sink 缺失或拒绝时不会提交，未转移资源仍由 RFG 精确清理。
 | `Public/Renderer/SimpleRenderPipeline.h` | `FSimpleRenderPipeline` |
 | `Public/Renderer/ShaderContracts.h` | C++ 与 `Engine/Shaders/Contracts/*.lsi` 对齐的 Set 0/1 与 PushConstant 契约 |
 | `Public/Renderer/BasePass.h` | BasePass、双帧槽 Set 0 View/Light/Shadow 资源与阴影 Pass |
-| `Public/Renderer/PostProcessPass.h` | 独立的 HDR SceneColor PostProcess Pass 与 `FPostProcessPassResources` |
-| `Public/Renderer/RenderAssetProvider.h` | BasePass 网格、Set 1 材质 UBO、CPU 线性 Mipmap 上传及会话缓存 |
-| `Public/Renderer/SceneRenderPipeline.h` | 默认 `ShadowDepth → BasePass → PostProcessPass` 场景渲染管线 |
+| `Public/Renderer/PostProcessPass.h` | 独立的 HDR SceneColor PostProcess Pass 与 `FPostProcessPassResources`（支持直写 BackBuffer 或离屏 `ViewportColor`） |
+| `Public/Renderer/CanvasPass.h` | 后端无关的 2D 裁剪图元画布 Pass（`FCanvasPass`、`FCanvasVertex`、`FCanvasDrawList`） |
+| `Public/Renderer/RenderAssetProvider.h` | BasePass 网格、Set 1 材质 UBO、语义化 CPU Mipmap 上传、会话缓存及帧边界 PBR 因子热更新 |
+| `Public/Renderer/SceneRenderPipeline.h` | 默认 `ShadowDepth → BasePass → PostProcessPass [→ CanvasPass]` 场景渲染管线 |
 | `Public/Renderer/RendererMinimal.h` | 模块统一头文件（聚合包含） |
 | `Private/Renderer/Renderer.cpp` | `FRenderer` 实现 |
 | `Private/Renderer/RenderFrameScheduler.cpp` | 两槽 Acquire/record/Submit/Present 状态机 |
@@ -323,4 +324,5 @@ sink 缺失或拒绝时不会提交，未转移资源仍由 RFG 精确清理。
 | `Private/Renderer/Passes/BasePass.cpp` | BasePass preflight、RFG Setup 与 RHI Record |
 | `Private/Renderer/Passes/DirectionalShadow.cpp` | Set 0 View/Shadow 帧槽资源、光源正交变换和深度 Pass |
 | `Private/Renderer/Passes/PostProcessPass.cpp` | 独立 `FPostProcessPass` 的校验、RFG Setup 与 RHI Record |
-| `Private/Renderer/Pipelines/SceneRenderPipeline.cpp` | `ShadowDepth`、`BasePass`、`PostProcessPass` 管线计划构建 |
+| `Private/Renderer/Passes/CanvasPass.cpp` | 通用 2D `FCanvasPass`（动态 Scissor、Alpha Blend、SRGB/线性色彩一致性与 `ViewportColor` RFG 读依赖） |
+| `Private/Renderer/Pipelines/SceneRenderPipeline.cpp` | `ShadowDepth`、`BasePass`、`PostProcessPass` 与可选 `CanvasPass` 管线计划构建 |

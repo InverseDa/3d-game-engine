@@ -1,16 +1,21 @@
 #include "Renderer/SceneRenderer.h"
 
+#include "Containers/HashMap.h"
 #include "RHI/RHIBindGroup.h"
+#include "RHI/RHIBuffer.h"
 #include "RHI/RHIPipeline.h"
 #include "RHI/RHISampler.h"
 #include "RHI/RHIShader.h"
 #include "RHI/RHITexture.h"
 #include "Renderer/BasePass.h"
+#include "Renderer/CanvasPass.h"
 #include "Renderer/SceneRenderPipeline.h"
 #include "Renderer/RenderAssetProvider.h"
 #include "Renderer/RenderResourceOwnership.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/ShaderContracts.h"
+
+#include <cstring>
 
 namespace LE
 {
@@ -127,14 +132,105 @@ UniquePtr<FRHIPipeline_Graphics> CreatePostProcessPipeline(FRHIDevice& Device, F
     return OwnRHI(Device.CreateGraphicsPipeline(Desc));
 }
 
+UniquePtr<FRHIBindGroupLayout> CreateCanvasLayout(FRHIDevice& Device)
+{
+    FRHIBindGroupLayoutDesc Desc;
+    Desc.SetIndex = ShaderBindings::CanvasSet;
+    if (!Desc.Name.TryAssign("CanvasTextureLayout") ||
+        !Desc.Bindings.TryPushBack({ShaderBindings::CanvasTextureBinding, 1, ERHIBindGroupItemType::SampledImage, EShaderStage::Pixel}) ||
+        !Desc.Bindings.TryPushBack({ShaderBindings::CanvasSamplerBinding, 1, ERHIBindGroupItemType::Sampler, EShaderStage::Pixel}))
+    {
+        return {};
+    }
+    return OwnRHI(Device.CreateBindGroupLayout(Desc));
+}
+
+UniquePtr<FRHISampler> CreateCanvasSampler(FRHIDevice& Device)
+{
+    FRHISamplerDesc Desc;
+    if (!Desc.Name.TryAssign("CanvasSampler"))
+    {
+        return {};
+    }
+    Desc.MinFilter = ESamplerFilter::Linear;
+    Desc.MagFilter = ESamplerFilter::Linear;
+    Desc.MipmapMode = ESamplerMipmapMode::Nearest;
+    Desc.AddressU = ESamplerAddressMode::ClampToEdge;
+    Desc.AddressV = ESamplerAddressMode::ClampToEdge;
+    Desc.AddressW = ESamplerAddressMode::ClampToEdge;
+    return OwnRHI(Device.CreateSampler(Desc));
+}
+
+UniquePtr<FRHIBindGroup> CreateCanvasBinding(FRHIDevice& Device, FRHIBindGroupLayout& Layout, FRHISampler& Sampler,
+                                             FRHITextureView& TextureView)
+{
+    FRHIBindGroupDesc Desc;
+    Desc.Layout = &Layout;
+    FRHIBindGroupItem Image;
+    Image.Binding = ShaderBindings::CanvasTextureBinding;
+    Image.TextureView = &TextureView;
+    FRHIBindGroupItem Sampling;
+    Sampling.Binding = ShaderBindings::CanvasSamplerBinding;
+    Sampling.Sampler = &Sampler;
+    if (!Desc.Name.TryAssign("CanvasTextureBindGroup") ||
+        !Desc.Items.TryPushBack(Image) || !Desc.Items.TryPushBack(Sampling))
+    {
+        return {};
+    }
+    return OwnRHI(Device.CreateBindGroup(Desc));
+}
+
+UniquePtr<FRHIPipeline_Graphics> CreateCanvasPipeline(FRHIDevice& Device, FRHIShader& VertexShader, FRHIShader& PixelShader,
+                                                      FRHIBindGroupLayout& Layout, const EPixelFormat Format)
+{
+    FRHIPipelineDesc_Graphics Desc;
+    if (!Desc.Name.TryAssign("CanvasPipeline") ||
+        !Desc.VertexBindings.TryPushBack({0, sizeof(FCanvasVertex), false}) ||
+        !Desc.VertexAttributes.TryPushBack({0, 0, EPixelFormat::R32G32_FLOAT, offsetof(FCanvasVertex, Position)}) ||
+        !Desc.VertexAttributes.TryPushBack({1, 0, EPixelFormat::R32G32_FLOAT, offsetof(FCanvasVertex, UV)}) ||
+        !Desc.VertexAttributes.TryPushBack({2, 0, EPixelFormat::R8G8B8A8_UNORM, offsetof(FCanvasVertex, ColorRGBA8)}) ||
+        !Desc.BindGroupLayouts.TryPushBack(&Layout))
+    {
+        return {};
+    }
+    Desc.VertexShader = &VertexShader;
+    Desc.PixelShader = &PixelShader;
+    Desc.RenderTargetCount = 1;
+    Desc.RenderTargetFormats[0] = Format;
+    Desc.DepthStencilFormat = EPixelFormat::Unknown;
+    Desc.DepthStencilState.bDepthTestEnable = false;
+    Desc.DepthStencilState.bDepthWriteEnable = false;
+    Desc.RasterizerState.CullMode = ECullMode::None;
+    Desc.RasterizerState.FillMode = EFillMode::Solid;
+    Desc.BlendState.bEnable = true;
+    Desc.PushConstants.StageFlags = EShaderStage::Vertex | EShaderStage::Pixel;
+    Desc.PushConstants.Size = sizeof(FCanvasConstants);
+    return OwnRHI(Device.CreateGraphicsPipeline(Desc));
+}
+
+struct FCanvasFrameSlot
+{
+    UniquePtr<FRHIBuffer> VertexBuffer;
+    uint64 VertexCapacity = 0;
+    UniquePtr<FRHIBuffer> IndexBuffer;
+    uint64 IndexCapacity = 0;
+    HashMap<FRHITextureView*, UniquePtr<FRHIBindGroup>> BindGroups;
+    Array<FRHIBindGroup*> ResolvedBindGroups;
+
+    void ClearBindGroups() noexcept { BindGroups.Clear(); }
+};
+
 struct FSceneTargets
 {
     UniquePtr<FRHITexture> Color;
     UniquePtr<FRHITexture> Depth;
     UniquePtr<FRHITextureView> ColorView;
     UniquePtr<FRHITextureView> DepthView;
+    UniquePtr<FRHITexture> ViewportColor;
+    UniquePtr<FRHITextureView> ViewportColorView;
     UniquePtr<FRHIBindGroup> PostProcessBinding;
     UniquePtr<FRHIPipeline_Graphics> PostProcessPipeline;
+    UniquePtr<FRHIPipeline_Graphics> ViewportPostProcessPipeline;
     FSceneRenderTargetDesc Target;
 };
 
@@ -234,8 +330,106 @@ struct FSceneRenderer::FState
         {
             return {};
         }
+        if (bCanvasEnabled)
+        {
+            FRHITextureDesc ViewportDesc;
+            if (!ViewportDesc.Name.TryAssign("ViewportColor"))
+            {
+                return {};
+            }
+            ViewportDesc.Width = Target.Width;
+            ViewportDesc.Height = Target.Height;
+            ViewportDesc.Format = ViewportColorFormat;
+            ViewportDesc.bIsRenderTarget = true;
+            ViewportDesc.bIsShaderResource = true;
+            Candidate->ViewportColor = OwnRHI(Device.CreateTexture(ViewportDesc));
+            if (!Candidate->ViewportColor)
+            {
+                return {};
+            }
+            Candidate->ViewportColorView = CreateTargetView(Device, *Candidate->ViewportColor);
+            Candidate->ViewportPostProcessPipeline = CreatePostProcessPipeline(Device, *PostProcessVertex, *PostProcessPixel, *PostProcessLayout, ViewportColorFormat);
+            if (!Candidate->ViewportColorView || !Candidate->ViewportPostProcessPipeline)
+            {
+                return {};
+            }
+        }
         Candidate->Target = Target;
         return Candidate;
+    }
+
+    void ClearCanvasBindGroups() noexcept
+    {
+        for (FCanvasFrameSlot& Slot : CanvasSlots)
+        {
+            Slot.ClearBindGroups();
+        }
+    }
+
+    bool EnsureCanvasSlotBuffers(FCanvasFrameSlot& Slot, const uint64 RequiredVertexBytes, const uint64 RequiredIndexBytes) noexcept
+    {
+        if (RequiredVertexBytes > 0 && (!Slot.VertexBuffer || Slot.VertexCapacity < RequiredVertexBytes))
+        {
+            const uint64 NewCapacity = Math::Max(RequiredVertexBytes, Slot.VertexCapacity * 2u);
+            FRHIBufferDesc Desc;
+            if (!Desc.Name.TryAssign("CanvasVertexBuffer"))
+            {
+                return false;
+            }
+            Desc.Size = NewCapacity;
+            Desc.Usage = static_cast<uint32>(EResourceUsage::Upload);
+            Desc.UsageFlag = static_cast<uint32>(EBufferUsageFlags::VertexBuffer);
+            UniquePtr<FRHIBuffer> NewBuffer = OwnRHI(Device.CreateBuffer(Desc));
+            if (!NewBuffer)
+            {
+                return false;
+            }
+            Slot.VertexBuffer = std::move(NewBuffer);
+            Slot.VertexCapacity = NewCapacity;
+        }
+        if (RequiredIndexBytes > 0 && (!Slot.IndexBuffer || Slot.IndexCapacity < RequiredIndexBytes))
+        {
+            const uint64 NewCapacity = Math::Max(RequiredIndexBytes, Slot.IndexCapacity * 2u);
+            FRHIBufferDesc Desc;
+            if (!Desc.Name.TryAssign("CanvasIndexBuffer"))
+            {
+                return false;
+            }
+            Desc.Size = NewCapacity;
+            Desc.Usage = static_cast<uint32>(EResourceUsage::Upload);
+            Desc.UsageFlag = static_cast<uint32>(EBufferUsageFlags::IndexBuffer);
+            UniquePtr<FRHIBuffer> NewBuffer = OwnRHI(Device.CreateBuffer(Desc));
+            if (!NewBuffer)
+            {
+                return false;
+            }
+            Slot.IndexBuffer = std::move(NewBuffer);
+            Slot.IndexCapacity = NewCapacity;
+        }
+        return true;
+    }
+
+    FRHIBindGroup* ResolveCanvasBindGroup(FCanvasFrameSlot& Slot, FRHITextureView* const TextureView) noexcept
+    {
+        if (TextureView == nullptr || !CanvasLayout || !CanvasSampler)
+        {
+            return nullptr;
+        }
+        if (UniquePtr<FRHIBindGroup>* const Existing = Slot.BindGroups.Find(TextureView))
+        {
+            return Existing->Get();
+        }
+        UniquePtr<FRHIBindGroup> Created = CreateCanvasBinding(Device, *CanvasLayout, *CanvasSampler, *TextureView);
+        if (!Created)
+        {
+            return nullptr;
+        }
+        FRHIBindGroup* const Raw = Created.Get();
+        if (Slot.BindGroups.TryInsert(TextureView, std::move(Created)) != EHashInsertResult::Inserted)
+        {
+            return nullptr;
+        }
+        return Raw;
     }
 
     FRHIDevice& Device;
@@ -244,9 +438,18 @@ struct FSceneRenderer::FState
     UniquePtr<FRHIShader> PostProcessVertex;
     UniquePtr<FRHIShader> PostProcessPixel;
     UniquePtr<FRHIShader> ShadowDepthVertex;
+    UniquePtr<FRHIShader> CanvasVertex;
+    UniquePtr<FRHIShader> CanvasPixel;
     UniquePtr<FRHIBindGroupLayout> MaterialLayout;
     UniquePtr<FRHIBindGroupLayout> PostProcessLayout;
     UniquePtr<FRHISampler> PostProcessSampler;
+    UniquePtr<FRHIBindGroupLayout> CanvasLayout;
+    UniquePtr<FRHISampler> CanvasSampler;
+    UniquePtr<FRHIPipeline_Graphics> CanvasPipeline;
+    static constexpr uint32 CanvasSlotCount = 2;
+    EPixelFormat CanvasSwapchainFormat = EPixelFormat::Unknown;
+    bool bCanvasEnabled = false;
+    FCanvasFrameSlot CanvasSlots[CanvasSlotCount];
     FDirectionalShadowMaps ShadowMaps;
     UniquePtr<FBasePassShaderPipeline> BasePass;
     UniquePtr<FSceneTargets> Targets;
@@ -286,6 +489,24 @@ bool FSceneRenderer::Initialize(FRHIDevice& Device, const FSceneRenderShaders& S
             return false;
         }
     }
+    if (!Shaders.CanvasVertex.Code.IsEmpty() || !Shaders.CanvasPixel.Code.IsEmpty())
+    {
+        Candidate->CanvasVertex = CreateShader(Device, EShaderStage::Vertex, Shaders.CanvasVertex);
+        Candidate->CanvasPixel = CreateShader(Device, EShaderStage::Pixel, Shaders.CanvasPixel);
+        Candidate->CanvasLayout = CreateCanvasLayout(Device);
+        Candidate->CanvasSampler = CreateCanvasSampler(Device);
+        if (!Candidate->CanvasVertex || !Candidate->CanvasPixel || !Candidate->CanvasLayout || !Candidate->CanvasSampler)
+        {
+            return false;
+        }
+        Candidate->CanvasPipeline = CreateCanvasPipeline(Device, *Candidate->CanvasVertex, *Candidate->CanvasPixel, *Candidate->CanvasLayout, Target.Format);
+        if (!Candidate->CanvasPipeline)
+        {
+            return false;
+        }
+        Candidate->CanvasSwapchainFormat = Target.Format;
+        Candidate->bCanvasEnabled = true;
+    }
     if (!Candidate->ShadowMaps.Initialize(Device, Candidate->ShadowDepthVertex.Get()))
     {
         return false;
@@ -314,25 +535,100 @@ FSceneRenderTargetDesc FSceneRenderer::GetTargetDesc() const noexcept
     return State ? State->Targets->Target : FSceneRenderTargetDesc{};
 }
 
-bool FSceneRenderer::Resize(FRenderFrameScheduler& Scheduler, const FSceneRenderTargetDesc& Target)
+FSceneRenderTargetDesc FSceneRenderer::GetViewportDesc() const noexcept
+{
+    if (!State || !State->Targets)
+    {
+        return {};
+    }
+    FSceneRenderTargetDesc Desc = State->Targets->Target;
+    if (State->bCanvasEnabled)
+    {
+        Desc.Format = ViewportColorFormat;
+    }
+    return Desc;
+}
+
+FRHITextureView* FSceneRenderer::GetViewportTextureView() const noexcept
+{
+    return (State && State->Targets) ? State->Targets->ViewportColorView.Get() : nullptr;
+}
+
+bool FSceneRenderer::Resize(FRenderFrameScheduler& Scheduler, const FSceneRenderTargetDesc& InTarget)
 {
     if (!State)
     {
         return false;
     }
     const FSceneRenderTargetDesc& Current = State->Targets->Target;
-    if (Current.Width == Target.Width && Current.Height == Target.Height && Current.Format == Target.Format)
+    if (!State->bCanvasEnabled && Current.Width == InTarget.Width && Current.Height == InTarget.Height && Current.Format == InTarget.Format)
     {
         return true;
     }
+    if (State->bCanvasEnabled && State->CanvasSwapchainFormat == InTarget.Format && Current.Format == InTarget.Format)
+    {
+        return true;
+    }
+    UniquePtr<FRHIPipeline_Graphics> CandidateCanvasPipeline;
+    if (State->bCanvasEnabled && State->CanvasSwapchainFormat != InTarget.Format)
+    {
+        CandidateCanvasPipeline = CreateCanvasPipeline(State->Device, *State->CanvasVertex, *State->CanvasPixel, *State->CanvasLayout, InTarget.Format);
+        if (!CandidateCanvasPipeline)
+        {
+            return false;
+        }
+    }
+    const FSceneRenderTargetDesc Target = State->bCanvasEnabled ? FSceneRenderTargetDesc{Current.Width, Current.Height, InTarget.Format} : InTarget;
     auto Candidate = State->CreateTargets(Target);
     if (!Candidate)
     {
         return false;
     }
     Scheduler.WaitForAllFrames();
+    if (State->bCanvasEnabled)
+    {
+        State->ClearCanvasBindGroups();
+        if (CandidateCanvasPipeline)
+        {
+            State->CanvasPipeline = std::move(CandidateCanvasPipeline);
+            State->CanvasSwapchainFormat = Target.Format;
+        }
+    }
     State->Targets = std::move(Candidate);
     return true;
+}
+
+bool FSceneRenderer::ResizeViewport(FRenderFrameScheduler& Scheduler, const uint32 Width, const uint32 Height)
+{
+    if (!State || !State->bCanvasEnabled || Width == 0 || Height == 0)
+    {
+        return false;
+    }
+    const FSceneRenderTargetDesc& Current = State->Targets->Target;
+    if (Current.Width == Width && Current.Height == Height)
+    {
+        return true;
+    }
+    const FSceneRenderTargetDesc Next{Width, Height, Current.Format};
+    auto Candidate = State->CreateTargets(Next);
+    if (!Candidate)
+    {
+        return false;
+    }
+    Scheduler.WaitForAllFrames();
+    State->ClearCanvasBindGroups();
+    State->Targets = std::move(Candidate);
+    return true;
+}
+
+void FSceneRenderer::InvalidateCanvasTextureCache(FRenderFrameScheduler& Scheduler) noexcept
+{
+    if (!State || !State->bCanvasEnabled)
+    {
+        return;
+    }
+    Scheduler.WaitForAllFrames();
+    State->ClearCanvasBindGroups();
 }
 
 EBasePassPixelShaderInstallResult FSceneRenderer::InstallBasePassPixelShader(FRenderFrameScheduler& Scheduler, const FSceneShaderBytecode& Bytecode)
@@ -386,6 +682,110 @@ ERenderFrameRecordResult FSceneRenderer::RecordFrame(FRenderFrameScope& Frame, F
     Desc.PostProcessResources.BackBufferView = Frame.GetBackBufferView();
     Desc.PostProcessResources.Pipeline = Targets.PostProcessPipeline.Get();
     Desc.PostProcessResources.BindGroup = Targets.PostProcessBinding.Get();
+    FSceneRenderPipeline Pipeline(Desc);
+
+    FRendererFrameContext Context;
+    Context.FrameIndex = Frame.GetFrameIndex();
+    Context.Device = &State->Device;
+    Context.Swapchain = &Swapchain;
+    Context.CommandList = Frame.GetCommandList();
+    Context.FrameScope = &Frame;
+    Context.ViewFamily.PrimarySwapchain = &Swapchain;
+    Context.Pipeline = &Pipeline;
+    return State->Graph.RenderFrame(Context, &Scene);
+}
+
+ERenderFrameRecordResult FSceneRenderer::RecordFrameWithCanvas(FRenderFrameScope& Frame, FRHISwapchain& Swapchain, const FRenderScene& Scene, const FCanvasDrawList& Canvas)
+{
+    if (!State || !State->bCanvasEnabled || !State->CanvasPipeline || !State->Targets || !State->Targets->ViewportColor ||
+        !State->Targets->ViewportColorView || !State->Targets->ViewportPostProcessPipeline || Frame.Scheduler == nullptr ||
+        Frame.Scheduler->Device != &State->Device || (State->FrameScheduler != nullptr && State->FrameScheduler != Frame.Scheduler))
+    {
+        return ERenderFrameRecordResult::InvalidArguments;
+    }
+    State->FrameScheduler = Frame.Scheduler;
+    const FSceneTargets& Targets = *State->Targets;
+    FDirectionalShadowFrame ShadowFrame;
+    if (!State->ShadowMaps.PrepareFrame(Frame.GetSlotIndex(), Scene, ShadowFrame))
+    {
+        return ERenderFrameRecordResult::Error;
+    }
+
+    FCanvasFrameSlot& CanvasSlot = State->CanvasSlots[Frame.GetSlotIndex() % FState::CanvasSlotCount];
+    const uint64 VertexBytes = Canvas.Vertices.Size() * sizeof(FCanvasVertex);
+    const uint64 IndexBytes = Canvas.Indices.Size() * sizeof(uint16);
+    if (!Canvas.Commands.IsEmpty())
+    {
+        if (!State->EnsureCanvasSlotBuffers(CanvasSlot, VertexBytes, IndexBytes))
+        {
+            return ERenderFrameRecordResult::Error;
+        }
+        if (VertexBytes > 0)
+        {
+            void* const Mapped = CanvasSlot.VertexBuffer->Map(0, VertexBytes);
+            if (Mapped == nullptr)
+            {
+                return ERenderFrameRecordResult::Error;
+            }
+            std::memcpy(Mapped, Canvas.Vertices.Data(), static_cast<std::size_t>(VertexBytes));
+            CanvasSlot.VertexBuffer->Unmap();
+        }
+        if (IndexBytes > 0)
+        {
+            void* const Mapped = CanvasSlot.IndexBuffer->Map(0, IndexBytes);
+            if (Mapped == nullptr)
+            {
+                return ERenderFrameRecordResult::Error;
+            }
+            std::memcpy(Mapped, Canvas.Indices.Data(), static_cast<std::size_t>(IndexBytes));
+            CanvasSlot.IndexBuffer->Unmap();
+        }
+    }
+
+    CanvasSlot.ResolvedBindGroups.Clear();
+    if (!Canvas.Commands.IsEmpty())
+    {
+        if (!CanvasSlot.ResolvedBindGroups.TryReserve(Canvas.Commands.Size()))
+        {
+            return ERenderFrameRecordResult::Error;
+        }
+        for (const FCanvasDrawCommand& Command : Canvas.Commands)
+        {
+            FRHIBindGroup* const Group = State->ResolveCanvasBindGroup(CanvasSlot, Command.TextureView);
+            if (!CanvasSlot.ResolvedBindGroups.TryPushBack(Group))
+            {
+                return ERenderFrameRecordResult::Error;
+            }
+        }
+    }
+
+    FDirectionalShadowPass ShadowPass(ShadowFrame);
+    FCanvasPassResources CanvasResources;
+    CanvasResources.BackBufferView = Frame.GetBackBufferView();
+    CanvasResources.SampledViewportTexture = Targets.ViewportColor.Get();
+    CanvasResources.Pipeline = State->CanvasPipeline.Get();
+    CanvasResources.VertexBuffer = CanvasSlot.VertexBuffer.Get();
+    CanvasResources.IndexBuffer = CanvasSlot.IndexBuffer.Get();
+    CanvasResources.DrawList = &Canvas;
+    CanvasResources.CommandBindGroups = CanvasSlot.ResolvedBindGroups.AsSpan();
+    FCanvasPass CanvasPass(CanvasResources);
+
+    FSceneRenderPipelineDesc Desc;
+    Desc.ShadowPass = &ShadowPass;
+    Desc.BasePassResources.SceneColorTexture = Targets.Color.Get();
+    Desc.BasePassResources.SceneColorView = Targets.ColorView.Get();
+    Desc.BasePassResources.SceneDepthTexture = Targets.Depth.Get();
+    Desc.BasePassResources.SceneDepthView = Targets.DepthView.Get();
+    Desc.BasePassResources.Pipeline = State->BasePass->Pipeline.Get();
+    Desc.BasePassResources.View = ShadowFrame.View;
+    Desc.PostProcessResources.SceneColorTexture = Targets.Color.Get();
+    Desc.PostProcessResources.SceneColorView = Targets.ColorView.Get();
+    Desc.PostProcessResources.BackBufferView = Targets.ViewportColorView.Get();
+    Desc.PostProcessResources.Pipeline = Targets.ViewportPostProcessPipeline.Get();
+    Desc.PostProcessResources.BindGroup = Targets.PostProcessBinding.Get();
+    Desc.PostProcessResources.OutputResourceName = "ViewportColor";
+    Desc.PostProcessResources.bMarkOutput = false;
+    Desc.CanvasPass = &CanvasPass;
     FSceneRenderPipeline Pipeline(Desc);
 
     FRendererFrameContext Context;

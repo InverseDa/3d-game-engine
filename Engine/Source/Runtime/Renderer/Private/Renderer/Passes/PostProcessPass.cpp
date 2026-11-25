@@ -62,10 +62,14 @@ void FPostProcessPass::Setup(FRenderPassSetupContext& Context)
     GraphicsWrite.PipelineStage = ERFGPipelineStage::Graphics;
 
     const FRFGResourceHandle SceneColor = Context.GraphBridge->ImportTexture("SceneColor", Resources.SceneColorTexture, ERHIResourceState::Undefined);
-    const FRFGResourceHandle BackBuffer = Context.GraphBridge->ImportTexture("BackBuffer", Resources.BackBufferView->GetTexture(), ERHIResourceState::Undefined);
+    const char* const OutputName = (Resources.OutputResourceName != nullptr && Resources.OutputResourceName[0] != '\0') ? Resources.OutputResourceName : "BackBuffer";
+    const FRFGResourceHandle OutputTarget = Context.GraphBridge->ImportTexture(OutputName, Resources.BackBufferView->GetTexture(), ERHIResourceState::Undefined);
     Context.GraphBridge->Read(Context.PassHandle, SceneColor, GraphicsRead);
-    Context.GraphBridge->Write(Context.PassHandle, BackBuffer, GraphicsWrite);
-    Context.GraphBridge->MarkOutput(BackBuffer);
+    Context.GraphBridge->Write(Context.PassHandle, OutputTarget, GraphicsWrite);
+    if (Resources.bMarkOutput)
+    {
+        Context.GraphBridge->MarkOutput(OutputTarget);
+    }
 }
 
 void FPostProcessPass::Record(FRenderPassRecordContext& Context)

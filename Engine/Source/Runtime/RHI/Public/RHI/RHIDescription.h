@@ -184,10 +184,39 @@ struct FRHIRenderPassDesc
 // ********************************** Pipeline Relative ******************************************
 // ***********************************************************************************************
 
+enum class EBlendFactor : uint8
+{
+    Zero = 0,
+    One,
+    SrcColor,
+    OneMinusSrcColor,
+    DstColor,
+    OneMinusDstColor,
+    SrcAlpha,
+    OneMinusSrcAlpha,
+    DstAlpha,
+    OneMinusDstAlpha,
+};
+
+enum class EBlendOp : uint8
+{
+    Add = 0,
+    Subtract,
+    ReverseSubtract,
+    Min,
+    Max,
+};
+
 struct FRHIBlendStateDesc
 {
     bool bEnable = false;
-    // TODO: kodak
+    EBlendFactor SrcColorFactor = EBlendFactor::SrcAlpha;
+    EBlendFactor DstColorFactor = EBlendFactor::OneMinusSrcAlpha;
+    EBlendOp ColorBlendOp = EBlendOp::Add;
+    EBlendFactor SrcAlphaFactor = EBlendFactor::One;
+    EBlendFactor DstAlphaFactor = EBlendFactor::OneMinusSrcAlpha;
+    EBlendOp AlphaBlendOp = EBlendOp::Add;
+    uint8 ColorWriteMask = 0x0Fu;
 };
 
 struct FRHIDepthStencilStateDesc

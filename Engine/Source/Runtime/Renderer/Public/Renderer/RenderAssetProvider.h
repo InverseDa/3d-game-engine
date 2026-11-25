@@ -72,6 +72,10 @@ public:
     static FMaterialAsset* CreateMaterial(void* Context, const FMaterialAssetData& Data, const FMaterialTextureSet& Textures) noexcept;
     static void DestroyMaterial(void* Context, void* Object) noexcept;
 
+    // Updates a live material's 48-byte PBR uniform buffer at a safe frame boundary
+    // without re-uploading any textures or rebuilding its Set 1 bind group.
+    static bool UpdateMaterialPBRFactors(FMaterialAsset& Material, const FMaterialPBRFactors& Factors) noexcept;
+
 private:
     struct FSession;
     FSession* Session = nullptr;

@@ -22,6 +22,19 @@ enum class EPlatformEventType : uint8
     MouseCaptureEnded,
     MouseMoved,
     InputCanceled,
+    MouseButtonPressed,
+    MouseButtonReleased,
+    MousePosition,
+    MouseScrolled,
+    TextInput,
+    FocusChanged,
+};
+
+enum class EPlatformMouseButton : uint8
+{
+    Left = 0,
+    Right,
+    Middle,
 };
 
 enum class EPlatformKey : uint8
@@ -34,6 +47,79 @@ enum class EPlatformKey : uint8
     F5,
     F6,
     F7,
+    B,
+    C,
+    E,
+    F,
+    G,
+    H,
+    I,
+    J,
+    K,
+    L,
+    M,
+    N,
+    O,
+    P,
+    Q,
+    R,
+    T,
+    U,
+    V,
+    X,
+    Y,
+    Z,
+    Digit0,
+    Digit1,
+    Digit2,
+    Digit3,
+    Digit4,
+    Digit5,
+    Digit6,
+    Digit7,
+    Digit8,
+    Digit9,
+    Tab,
+    Left,
+    Right,
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+    Insert,
+    Delete,
+    Backspace,
+    Space,
+    Enter,
+    Escape,
+    LeftCtrl,
+    RightCtrl,
+    LeftShift,
+    RightShift,
+    LeftAlt,
+    RightAlt,
+    F1,
+    F2,
+    F3,
+    F4,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+    Minus,
+    Equal,
+    Period,
+    Comma,
+    Slash,
+    Semicolon,
+    Apostrophe,
+    LeftBracket,
+    RightBracket,
+    Backslash,
+    GraveAccent,
 };
 
 struct FPlatformEvent
@@ -46,6 +132,13 @@ struct FPlatformEvent
     int32 MouseDeltaX = 0;
     int32 MouseDeltaY = 0;
     bool bRepeat = false;
+    EPlatformMouseButton MouseButton = EPlatformMouseButton::Left;
+    int32 MouseX = 0;
+    int32 MouseY = 0;
+    float WheelDeltaX = 0.0f;
+    float WheelDeltaY = 0.0f;
+    uint32 Codepoint = 0;
+    bool bFocused = false;
 };
 
 // A small FIFO value queue. Events carry a stable WindowId instead of a
