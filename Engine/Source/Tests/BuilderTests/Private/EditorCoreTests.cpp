@@ -6,10 +6,10 @@
 #include "Logger/Log.h"
 #include "Renderer/RenderAssets.h"
 #include "Scene/Scene.h"
+#include "TestDirectory.h"
 
 #include <cmath>
 #include <cstdio>
-#include <filesystem>
 
 namespace LE
 {
@@ -54,7 +54,12 @@ bool TestLogBufferCaptureAndBound()
 
     Buffer.Clear();
     bOk &= ExpectCore(Buffer.GetCount() == 0, "EditorLogBuffer Clear resets count");
+    FEditorLogBuffer Other(4);
+    bOk &= ExpectCore(Other.Attach(), "Attach a second listener");
     Buffer.Detach();
+    LE_LOG(LogEditorCoreTest, Info, "After first listener detached");
+    bOk &= ExpectCore(Buffer.GetCount() == 0 && Other.GetCount() == 1, "Removing one listener preserves the other without duplicate dispatch");
+    Other.Detach();
     return bOk;
 }
 
@@ -86,11 +91,12 @@ bool TestSessionEntityEditingAndSafeSave()
     LightComp.bActive = true;
     bOk &= ExpectCore(Scene->GetWorld().TryAddComponent(*Scene->GetWorld().GetDirectionalLightComponents(), LightEntity, LightComp) == EComponentMutationResult::Added, "Add light component");
 
-    const auto TempDir = std::filesystem::temp_directory_path() / "limitless_editor_core_tests";
-    std::error_code Ec;
-    std::filesystem::create_directories(TempDir, Ec);
-    const std::string SavePathStd = (TempDir / "TestScene.json").generic_string();
-    const String SavePath(SavePathStd.c_str());
+    FTestDirectory TempDir;
+    if (!ExpectCore(TempDir.IsValid(), "Create editor save directory"))
+    {
+        return false;
+    }
+    const String SavePath = TempDir.FilePath("TestScene.json");
 
     FEditorSession Session;
     bOk &= ExpectCore(Session.MountHeadlessScene(std::move(Scene), {}, SavePath.View()), "Mount headless scene");
@@ -144,35 +150,33 @@ bool TestSessionEntityEditingAndSafeSave()
     bOk &= ExpectCore(Session.DeleteEntity(CreatedId), "Delete created entity succeeds");
     bOk &= ExpectCore(!Session.GetSelectedEntity().IsValid(), "Selection cleared after deleting selected entity");
 
-    std::filesystem::remove_all(TempDir, Ec);
     return bOk;
 }
 
 bool TestContentGenerationResolution()
 {
-    const auto TempDir = std::filesystem::temp_directory_path() / "limitless_editor_gen_tests";
-    std::error_code Ec;
-    std::filesystem::remove_all(TempDir, Ec);
-    std::filesystem::create_directories(TempDir / "generations" / "11111111-1111-4111-8111-111111111111" / "Assets", Ec);
-
-    const std::string RootStd = TempDir.generic_string();
-    const std::string PointerPath = (TempDir / "current.json").generic_string();
-    const std::string ScenePath = (TempDir / "generations" / "11111111-1111-4111-8111-111111111111" / "Scene.json").generic_string();
+    FTestDirectory TempDir;
+    const String Generation("generations/11111111-1111-4111-8111-111111111111");
+    if (!ExpectCore(TempDir.CreateSubdirectory("generations") && TempDir.CreateSubdirectory(Generation) && TempDir.CreateSubdirectory(JoinEditorPath(Generation, "Assets")), "Create published generation directory"))
+    {
+        return false;
+    }
+    const String PointerPath = TempDir.FilePath("current.json");
+    const String ScenePath = TempDir.FilePath(JoinEditorPath(Generation, "Scene.json"));
 
     const char PointerText[] = "{\"generation\":\"11111111-1111-4111-8111-111111111111\"}\n";
     const char SceneText[] = "{\"version\":2,\"entities\":[]}\n";
     bool bOk = true;
-    bOk &= ExpectCore(WriteContentFileAtomically(PointerPath.c_str(), {reinterpret_cast<const uint8*>(PointerText), sizeof(PointerText) - 1}) == EFileSystemResult::Success,
+    bOk &= ExpectCore(WriteContentFileAtomically(PointerPath.View(), {reinterpret_cast<const uint8*>(PointerText), sizeof(PointerText) - 1}) == EFileSystemResult::Success,
                       "Write current.json");
-    bOk &= ExpectCore(WriteContentFileAtomically(ScenePath.c_str(), {reinterpret_cast<const uint8*>(SceneText), sizeof(SceneText) - 1}) == EFileSystemResult::Success,
+    bOk &= ExpectCore(WriteContentFileAtomically(ScenePath.View(), {reinterpret_cast<const uint8*>(SceneText), sizeof(SceneText) - 1}) == EFileSystemResult::Success,
                       "Write generation Scene.json");
 
     FEditorContentGeneration Gen;
     FEditorContentGenerationDiagnostic Diag;
-    bOk &= ExpectCore(ResolveEditorContentGeneration(RootStd.c_str(), Gen, Diag), "ResolveEditorContentGeneration succeeds");
+    bOk &= ExpectCore(ResolveEditorContentGeneration(TempDir.GetRoot(), Gen, Diag), "ResolveEditorContentGeneration succeeds");
     bOk &= ExpectCore(Gen.Id.ToString().View() == StringView("11111111-1111-4111-8111-111111111111"), "Generation UUID matches");
 
-    std::filesystem::remove_all(TempDir, Ec);
     return bOk;
 }
 
@@ -423,11 +427,12 @@ bool TestUndoRedoCommandHistory()
         SkyLightComp.bActive = true;
         bOk &= ExpectCore(SkyWorld.TryAddComponent(*SkyWorld.GetSkyLightComponents(), SkyLightE, SkyLightComp) == EComponentMutationResult::Added, "Add skyLight component");
 
-        const auto TempDir = std::filesystem::temp_directory_path() / "limitless_editor_sky_tests";
-        std::error_code Ec;
-        std::filesystem::create_directories(TempDir, Ec);
-        const std::string SkySaveStd = (TempDir / "SkyScene.json").generic_string();
-        const String SkySavePath(SkySaveStd.c_str());
+        FTestDirectory TempDir;
+        if (!ExpectCore(TempDir.IsValid(), "Create sky scene save directory"))
+        {
+            return false;
+        }
+        const String SkySavePath = TempDir.FilePath("SkyScene.json");
 
         bOk &= ExpectCore(Session.MountHeadlessScene(std::move(SkyScene), {}, SkySavePath.View()), "Mount sky scene");
         bOk &= ExpectCore(!Session.CanUndo() && !Session.CanRedo(), "Mount clears command history");
@@ -460,11 +465,15 @@ bool TestUndoRedoCommandHistory()
         bOk &= ExpectCore(ReadContentFile(SkySavePath.View(), MaxSceneDocumentBytes, SavedBytes) == EFileSystemResult::Success, "Read back saved Scene v3");
         FSceneDocument DecodedV3;
         const StringView SavedJson(reinterpret_cast<const char*>(SavedBytes.Data()), SavedBytes.Size());
-        const std::string SavedStr(SavedJson.Data(), SavedJson.Size());
-        bOk &= ExpectCore(DecodeSceneDocument(SavedJson, DecodedV3) == ESceneDocumentResult::Success &&
-                          DecodedV3.Entities.Size() == 3 &&
-                          (SavedStr.find("\"version\": 3") != std::string::npos || SavedStr.find("\"version\":3") != std::string::npos),
-                          "Saved Scene v3 decodes with version 3 and 3 peer entities");
+        bOk &= ExpectCore(DecodeSceneDocument(SavedJson, DecodedV3) == ESceneDocumentResult::Success && DecodedV3.Entities.Size() == 3, "Saved Scene v3 decodes with 3 peer entities");
+        bool bFoundAtmosphere = false;
+        bool bFoundSkyLight = false;
+        for (const FSceneEntityRecord& Record : DecodedV3.Entities)
+        {
+            bFoundAtmosphere |= Record.Id == AtmoId && Record.bHasSkyAtmosphere && Record.SkyAtmosphere.SkyLuminanceFactor == NextAtmo.SkyLuminanceFactor;
+            bFoundSkyLight |= Record.Id == SkyLightId && Record.bHasSkyLight && Record.SkyLight.SourceMode == NextSkyLight.SourceMode && Record.SkyLight.Intensity == NextSkyLight.Intensity;
+        }
+        bOk &= ExpectCore(bFoundAtmosphere && bFoundSkyLight, "Scene v3 preserves both sky components and their edited values");
 
         // Undo SkyLight -> Undo SkyAtmosphere -> Redo both
         bOk &= ExpectCore(Session.Undo(), "Undo SkyLight edit");
@@ -481,8 +490,6 @@ bool TestUndoRedoCommandHistory()
         bOk &= ExpectCore(CurAtmo->SkyLuminanceFactor == 2.25f && CurSkyLight->Intensity == 1.75f &&
                           CurSkyLight->SourceMode == ESkyLightSourceMode::SpecifiedColor,
                           "Redo reapplies SkyAtmosphere and SkyLight edits");
-
-        std::filesystem::remove_all(TempDir, Ec);
     }
 
     return bOk;

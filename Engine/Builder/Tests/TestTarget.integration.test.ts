@@ -5,6 +5,8 @@ import * as Fs from "node:fs/promises";
 import * as Os from "node:os";
 import { spawnSync } from "node:child_process";
 import Test from "node:test";
+import { ReadGltfManifest } from "../Source/Content/GltfImportManifest.ts";
+import { DefaultEngineVulkanShaders } from "../Source/Content/VulkanShaders.ts";
 
 const IsWindows = process.platform === "win32";
 
@@ -40,9 +42,7 @@ async function HashFiles(FilePaths: string[]): Promise<Map<string, string>> {
 
 async function CheckStagedShaders(BinaryRoot: string): Promise<string[]> {
     const ShaderRoot = Path.join(BinaryRoot, "Shaders", "Vulkan");
-    const ShaderFiles = [
-        "BasePassVS", "BasePassPS", "PostProcessVS", "PostProcessPS", "ShadowDepthVS",
-    ].map((Name) => Path.join(ShaderRoot, `${Name}.spv`));
+    const ShaderFiles = DefaultEngineVulkanShaders.map(({ Name }) => Path.join(ShaderRoot, `${Name}.spv`));
     for (const File of ShaderFiles) {
         const Bytes = await Fs.readFile(File);
         Assert.ok(Bytes.length > 20 && Bytes.length % 4 === 0, `Invalid SPIR-V size: ${File}`);
@@ -66,11 +66,24 @@ async function CheckStagedLantern(BinaryRoot: string, SceneTool: string): Promis
     const check = spawnSync(SceneTool, ["check", "--json", scene, "Game", assets], { encoding: "utf8" });
     Assert.equal(check.status, 0, check.error?.message ?? check.stdout + check.stderr);
     const manifest = Path.join(content, "Import.json");
-    const { assets: bindings, nodes, draws } = JSON.parse(await Fs.readFile(manifest, "utf8"));
+    const staged = await ReadGltfManifest(manifest);
+    const source = await ReadGltfManifest(Path.resolve(import.meta.dirname, "../../Content/Examples/Lantern/Import.json"));
+    Assert.deepEqual(staged, source, "the published bindings must match the source manifest");
+    const { assets: bindings, nodes, draws, preview } = staged;
     Assert.equal(nodes.length, 4);
     Assert.equal(draws.length, 3);
-    Assert.deepEqual(bindings.map((entry: { kind: string }) => entry.kind).sort(), ["material", "mesh", "mesh", "mesh", "texture"]);
-    return [pointer, scene, manifest, ...bindings.map((entry: { path: string }) =>
+    Assert.deepEqual(bindings.map((entry) => entry.kind).sort(), [
+        "material", "mesh", "mesh", "mesh", "texture", "texture", "texture", "texture",
+    ]);
+    Assert.ok(preview);
+    Assert.deepEqual(preview.assets.map((entry) => entry.kind).sort(), ["material", "mesh"]);
+    const document = JSON.parse(await Fs.readFile(scene, "utf8"));
+    Assert.equal(document.version, 3);
+    for (const component of ["directionalLight", "skyAtmosphere", "skyLight"]) {
+        const active = document.entities.filter((entity: Record<string, { active: boolean }>) => entity[component]?.active);
+        Assert.equal(active.length, 1, `Lantern must have one active ${component}`);
+    }
+    return [pointer, scene, manifest, ...[...bindings, ...preview.assets].map((entry) =>
         Path.join(assets, `${entry.path.slice("Game/".length)}.leasset`))];
 }
 

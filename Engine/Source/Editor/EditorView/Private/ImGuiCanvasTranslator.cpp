@@ -6,7 +6,6 @@
 
 #include <cstdint>
 #include <cstring>
-#include <imgui.h>
 
 namespace LE
 {

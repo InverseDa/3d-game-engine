@@ -4,7 +4,7 @@
 #include "RHI/RHIResource.h"
 #include "Renderer/CanvasPass.h"
 
-struct ImDrawData;
+#include <imgui.h>
 
 namespace LE
 {

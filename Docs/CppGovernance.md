@@ -77,13 +77,11 @@ rather than a heuristic declaration-style check.
 
 ## Allowlist ownership
 
-The allowlist in `CppGovernance.ts` is deliberately exact to repository-relative
-file, enclosing symbol, and permitted owner spelling. It mirrors
-`Docs/OwnedDataMigrationAudit.md`: spdlog ABI adapters in Core, three
-function-local input streams, and the runtime shader compiler's function-local
-filesystem adapters. A permitted spelling in another symbol in the same file is
-still rejected and is covered by synthetic tests.
+The allowlist in `CppGovernance.ts` matches the repository-relative file,
+enclosing symbol and owner spelling. All entries are private spdlog adapters
+in Core's `Logger/Log.cpp`. See the [ownership audit](OwnedDataMigrationAudit.md)
+for the six symbols and their lifetimes. Listener storage and dispatch snapshots
+use `LE::Array`. Regression tests reject the same STL owners in other symbols.
 
-The Core/Launch owners of those boundaries own the allowlist entries. Remove an
-entry as soon as its third-party or platform adapter no longer requires that
-Standard Library type; never add a directory-wide or whole-file suppression.
+Core maintains these entries. Remove each one when the spdlog interface no
+longer needs the corresponding type. Keep exceptions scoped to a single symbol.

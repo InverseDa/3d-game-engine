@@ -1,4 +1,5 @@
 #include "FileSystem/FileSystem.h"
+#include "TestDirectory.h"
 #include "Types/Uuid.h"
 
 #include <cstdio>
@@ -203,6 +204,58 @@ bool TestFailedReplacement(const String& Path)
 }
 
 } // namespace
+
+FTestDirectory::FTestDirectory()
+{
+    FUuid Id;
+    const String Parent = CurrentDirectory();
+    if (!Parent.IsEmpty() && FUuid::TryGenerate(Id))
+    {
+        String Candidate = JoinForTest(Parent, Id.ToString().View());
+        if (CreateDirectoryForTest(Candidate))
+        {
+            Root.Swap(Candidate);
+        }
+    }
+}
+
+FTestDirectory::~FTestDirectory()
+{
+    for (const String& Path : Files)
+    {
+        RemoveFileForTest(Path);
+    }
+    while (!Directories.IsEmpty())
+    {
+        RemoveDirectoryForTest(Directories.Back());
+        Directories.PopBack();
+    }
+    if (IsValid())
+    {
+        RemoveDirectoryForTest(Root);
+    }
+}
+
+bool FTestDirectory::CreateSubdirectory(const StringView RelativePath)
+{
+    String Path = JoinForTest(Root, RelativePath);
+    if (!IsValid() || !CreateDirectoryForTest(Path))
+    {
+        return false;
+    }
+    Directories.PushBack(std::move(Path));
+    return true;
+}
+
+String FTestDirectory::FilePath(const StringView RelativePath)
+{
+    if (!IsValid())
+    {
+        return {};
+    }
+    Files.PushBack(JoinForTest(Root, RelativePath));
+    return Files.Back();
+}
 
 bool RunFileSystemTests()
 {

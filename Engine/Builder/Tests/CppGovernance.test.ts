@@ -79,7 +79,16 @@ test("approved namespace scopes pass and an unapproved shallow namespace fails",
 
 test("allowlist is exact to file and symbol", () => {
     const logFile = "Engine/Source/Runtime/Core/Private/Logger/Log.cpp";
-    assert.deepEqual(scan(logFile, "namespace LE { void Log::Init() { std::shared_ptr<int> Value; } }"), []);
+    assert.deepEqual(scan(logFile, "namespace LE { void Log::Init() { auto Logger = std::make_shared<spdlog::logger>(); } }"), []);
+    assert.deepEqual(scan(logFile, "namespace LE { const auto& GetListenerSink() { static const auto Sink = std::make_shared<FListenerDispatchSink>(); return Sink; } }"), []);
+    for (const source of [
+        "std::vector<int> s_Sinks;",
+        "void Log::Init() { std::shared_ptr<int> Value; }",
+        "void GetListenerSink() { std::vector<int> Listeners; }",
+        "void Log::AddListener() { auto Sink = std::make_shared<FListenerDispatchSink>(); }",
+    ]) {
+        assert.equal(scan(logFile, `namespace LE { ${source} }`).some((value) => value.rule === "banned-std-owner"), true, source);
+    }
     assert.equal(scan(logFile, "namespace LE { void NotInit() { std::shared_ptr<int> Value; } }").some((value) => value.rule === "banned-std-owner"), true);
     assert.equal(scan("Engine/Source/Runtime/Core/Private/Logger/Other.cpp", "namespace LE { void Log::Init() { std::shared_ptr<int> Value; } }").some((value) => value.rule === "banned-std-owner"), true);
 });

@@ -8,31 +8,22 @@ permission to use an STL owner for ordinary engine state.
 
 ## Exact owning Standard Library interoperability boundaries
 
-| File / symbol | Required signature or API | Ownership and destruction |
+Core owns all six exceptions in `Engine/Source/Runtime/Core/Private/Logger/Log.cpp`.
+Remove each exception when the corresponding spdlog API no longer requires it.
+
+| Symbol | Permitted spellings | Lifetime and purpose |
 |---|---|---|
-| `Runtime/Core/Private/Logger/Log.cpp` / spdlog registry, sinks, formatter factory and `custom_flag_formatter::clone` | spdlog's public ABI requires `std::shared_ptr`, sink `std::vector`, formatter `std::unique_ptr`, and `std::string` patterns. The public Core logger facade exposes only borrowed `spdlog::logger*` and `LE::StringView`. | spdlog owns registered loggers and sinks until `LE_SHUTDOWN` calls `spdlog::shutdown`; category pointers are invalid afterwards. Formatter owners are returned to and destroyed by spdlog. No STL owner crosses the Core public API. |
-| `Runtime/Launch/Private/Windows/LaunchWindows.cpp` / `TryReadShaderFile` | `std::ifstream` is the local standard stream adapter for reading a path into `LE::Array<char>`. | The stream owns the OS file handle only for the function scope and closes before the engine byte array is returned. |
-| `Runtime/Launch/Private/Mac/LaunchMac.cpp` / `TryReadShaderFile` | Same local `std::ifstream` adapter as the Windows shader loader. | Same function-scoped file-handle ownership; engine bytes use `LE::Array<char>`. |
+| `GetListenerSink` | `std::make_shared` | A function-local static shares one dispatch sink with spdlog categories created before and after `Log::Init`. The static releases its reference at process teardown. Listener records and snapshots use `LE::Array`. |
+| `LevelTagFormatter::clone`, `LevelAnsiBeginFormatter::clone`, `LevelAnsiEndFormatter::clone` | `std::unique_ptr`, `std::make_unique` | Each override returns the formatter owner required by spdlog, which destroys the copy. |
+| `Log::Init` | `std::string`, `std::make_unique`, `std::make_shared` | Formatter patterns, formatter factories and shared console, file and logger instances use spdlog interfaces. The registered core logger holds the sink list. |
+| `Log::GetLoggerOrCreate` | `std::string`, `std::make_shared` | A local name is passed to the registry. The registry owns the category logger until shutdown. Callers only borrow its pointer. |
 
-## Module batch results
+## Coverage
 
-- Core: public logger STL ownership removed; exact spdlog adapters listed above.
-- RHI: public descriptions and all Vulkan temporary arrays use engine arrays.
-- RFG: plans, callbacks, registries, caches, graphs, and compiler temporaries use engine owners.
-- Renderer: scene/view/pipeline storage, callbacks, bridge maps, PImpls, and draw lists use engine owners.
-- World: world component and extracted render-scene storage use engine arrays.
-- Platform/Launch: there is no separate Platform module in this checkout; Launch-owned maps, paths, strings, and shader bytes use engine owners, with only the adapters above retained.
-
-## Final Programs/Tests and repository scan
-
-- No `Engine/Source/Programs` directory exists in this checkout.
-- `Engine/Source/Tests/BuilderTests` does not retain a banned Standard Library
-  owner. Its real migration consumers cover `Array::Resize` and embedded-NUL-safe
-  String ordering in addition to the existing allocator/container/ownership tests.
-- The final non-ThirdParty C++ scan covers all `*.h`, `*.hpp`, `*.cpp`, `*.cc`,
-  `*.cxx`, `*.m`, and `*.mm` files under `Engine/Source`. The only banned owning
-  Standard Library spellings are the Core/spdlog rows above. The only other
-  Standard Library owners are the explicitly listed file/filesystem adapters.
+The governance scan covers Runtime, Editor, Programs and Tests under
+`Engine/Source`, excluding ThirdParty. Platform and Launch have no file stream
+exceptions. `BuilderTests` uses a per-test directory with explicit cleanup for
+filesystem fixtures. See [C++ governance](CppGovernance.md) for the scan command.
 
 ## C5 verification record
 

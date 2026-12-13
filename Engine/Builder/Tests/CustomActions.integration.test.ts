@@ -22,6 +22,15 @@ import type { IToolchain } from "../Source/Toolchain/IToolchain.ts";
 
 const NodeExecutable = process.execPath;
 
+async function MakeNinjaFixture(prefix: string): Promise<string> {
+    // A sandboxed Windows TEMP can leave too little of MAX_PATH for nested object files.
+    const intermediate = Path.resolve(import.meta.dirname, "../../Intermediate");
+    const parent = process.platform === "win32" && intermediate.length < Os.tmpdir().length
+        ? intermediate : Os.tmpdir();
+    await Fs.mkdir(parent, { recursive: true });
+    return Fs.mkdtemp(Path.join(parent, prefix));
+}
+
 class NodeToolchain implements IToolchain {
     public readonly Name = "NodeStandIn";
     public readonly Platform = "Test";
@@ -209,7 +218,7 @@ Test("real Ninja custom actions preserve argv/cwd and have correct incremental s
     const Ninja = FindNinjaExecutable();
     if (!Ninja) { Context.skip("ninja executable is unavailable"); return; }
 
-    const Root = await Fs.mkdtemp(Path.join(Os.tmpdir(), "limitless-custom-incremental-"));
+    const Root = await MakeNinjaFixture("limitless-custom-incremental-");
     Context.after(() => Fs.rm(Root, { recursive: true, force: true }));
     const ModuleRoot = Path.join(Root, "Engine", "Source", "Programs", "Entry");
     const WorkDir = Path.join(ModuleRoot, "working directory");
@@ -309,7 +318,7 @@ else process.exit(8);
 Test("custom-only Ninja builds the selected action DAG without touching the ordinary graph", async (Context) => {
     if (!FindNinjaExecutable()) { Context.skip("ninja executable is unavailable"); return; }
 
-    const Root = await Fs.mkdtemp(Path.join(Os.tmpdir(), "limitless-build-action-"));
+    const Root = await MakeNinjaFixture("limitless-build-action-");
     Context.after(() => Fs.rm(Root, { recursive: true, force: true }));
     const ModuleRoot = Path.join(Root, "Engine", "Source", "Programs", "Entry");
     const FixtureDir = Path.join(Root, "fixture");

@@ -9,42 +9,44 @@
 namespace LE
 {
 
-namespace ShaderBindings
+struct ShaderBindings final
 {
-inline constexpr uint32 BasePassViewSet = 0;
-inline constexpr uint32 ViewUniformsBinding = 0;
-inline constexpr uint32 ShadowDepthBinding = 1;
-inline constexpr uint32 ShadowSamplerBinding = 2;
-inline constexpr uint32 IBLIrradianceBinding = 3;
-inline constexpr uint32 IBLPrefilteredBinding = 4;
-inline constexpr uint32 IBLBRDFLUTBinding = 5;
-inline constexpr uint32 IBLSamplerBinding = 6;
+    ShaderBindings() = delete;
 
-inline constexpr uint32 BasePassMaterialSet = 1;
-inline constexpr uint32 MaterialUniformsBinding = 0;
-inline constexpr uint32 BaseColorTextureBinding = 1;
-inline constexpr uint32 MetallicRoughnessTextureBinding = 2;
-inline constexpr uint32 NormalTextureBinding = 3;
-inline constexpr uint32 OcclusionTextureBinding = 4;
-inline constexpr uint32 EmissiveTextureBinding = 5;
-inline constexpr uint32 MaterialSamplerBinding = 6;
-inline constexpr uint32 MaterialTextureSlotCount = 5;
+    static constexpr uint32 BasePassViewSet = 0;
+    static constexpr uint32 ViewUniformsBinding = 0;
+    static constexpr uint32 ShadowDepthBinding = 1;
+    static constexpr uint32 ShadowSamplerBinding = 2;
+    static constexpr uint32 IBLIrradianceBinding = 3;
+    static constexpr uint32 IBLPrefilteredBinding = 4;
+    static constexpr uint32 IBLBRDFLUTBinding = 5;
+    static constexpr uint32 IBLSamplerBinding = 6;
 
-inline constexpr uint32 SkySet = 0;
-inline constexpr uint32 SkyUniformsBinding = 0;
+    static constexpr uint32 BasePassMaterialSet = 1;
+    static constexpr uint32 MaterialUniformsBinding = 0;
+    static constexpr uint32 BaseColorTextureBinding = 1;
+    static constexpr uint32 MetallicRoughnessTextureBinding = 2;
+    static constexpr uint32 NormalTextureBinding = 3;
+    static constexpr uint32 OcclusionTextureBinding = 4;
+    static constexpr uint32 EmissiveTextureBinding = 5;
+    static constexpr uint32 MaterialSamplerBinding = 6;
+    static constexpr uint32 MaterialTextureSlotCount = 5;
 
-inline constexpr uint32 IBLConvolveSet = 0;
-inline constexpr uint32 IBLSourceEnvBinding = 0;
-inline constexpr uint32 IBLSourceSamplerBinding = 1;
+    static constexpr uint32 SkySet = 0;
+    static constexpr uint32 SkyUniformsBinding = 0;
 
-inline constexpr uint32 PostProcessSet = 0;
-inline constexpr uint32 PostProcessSceneColorBinding = 0;
-inline constexpr uint32 PostProcessSamplerBinding = 1;
+    static constexpr uint32 IBLConvolveSet = 0;
+    static constexpr uint32 IBLSourceEnvBinding = 0;
+    static constexpr uint32 IBLSourceSamplerBinding = 1;
 
-inline constexpr uint32 CanvasSet = 0;
-inline constexpr uint32 CanvasTextureBinding = 0;
-inline constexpr uint32 CanvasSamplerBinding = 1;
-} // namespace ShaderBindings
+    static constexpr uint32 PostProcessSet = 0;
+    static constexpr uint32 PostProcessSceneColorBinding = 0;
+    static constexpr uint32 PostProcessSamplerBinding = 1;
+
+    static constexpr uint32 CanvasSet = 0;
+    static constexpr uint32 CanvasTextureBinding = 0;
+    static constexpr uint32 CanvasSamplerBinding = 1;
+};
 
 inline constexpr EPixelFormat SceneColorFormat = EPixelFormat::R16G16B16A16_FLOAT;
 inline constexpr EPixelFormat SceneDepthFormat = EPixelFormat::D32_FLOAT;

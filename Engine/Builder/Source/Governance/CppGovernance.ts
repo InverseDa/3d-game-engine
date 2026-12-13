@@ -241,11 +241,11 @@ function occurrenceSymbol(scopes: Scope[], statement: Token[], tokens: Token[], 
 
 interface Allow { file: string; symbol: string; owners: Set<string>; }
 const OWNER_ALLOWLIST: Allow[] = [
-    { file: "Engine/Source/Runtime/Core/Private/Logger/Log.cpp", symbol: "s_Sinks", owners: new Set(["vector"]) },
+    { file: "Engine/Source/Runtime/Core/Private/Logger/Log.cpp", symbol: "GetListenerSink", owners: new Set(["make_shared"]) },
     { file: "Engine/Source/Runtime/Core/Private/Logger/Log.cpp", symbol: "LevelTagFormatter::clone", owners: new Set(["unique_ptr", "make_unique"]) },
     { file: "Engine/Source/Runtime/Core/Private/Logger/Log.cpp", symbol: "LevelAnsiBeginFormatter::clone", owners: new Set(["unique_ptr", "make_unique"]) },
     { file: "Engine/Source/Runtime/Core/Private/Logger/Log.cpp", symbol: "LevelAnsiEndFormatter::clone", owners: new Set(["unique_ptr", "make_unique"]) },
-    { file: "Engine/Source/Runtime/Core/Private/Logger/Log.cpp", symbol: "Log::Init", owners: new Set(["string", "unique_ptr", "shared_ptr", "make_unique", "make_shared"]) },
+    { file: "Engine/Source/Runtime/Core/Private/Logger/Log.cpp", symbol: "Log::Init", owners: new Set(["string", "make_unique", "make_shared"]) },
     { file: "Engine/Source/Runtime/Core/Private/Logger/Log.cpp", symbol: "Log::GetLoggerOrCreate", owners: new Set(["string", "make_shared"]) },
 ];
 
