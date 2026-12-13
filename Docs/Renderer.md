@@ -65,7 +65,7 @@ class IRenderPass {
 };
 ```
 
-`FSimpleRenderPass` 提供了基于 `std::function` 的便捷实现，用于快速原型。
+`FSimpleRenderPass` 提供了基于 `LE::Function` 的便捷实现，用于快速原型。
 
 ### 2.4 RenderPipeline
 
@@ -211,7 +211,7 @@ Pipeline.AddPass(&PassB);
 
 ### 5.2 SimpleRenderPipeline
 
-`FSimpleRenderPipeline` 是一个通用容器，内部维护 `std::vector<IRenderPass*>`。`BuildPasses` 时直接复制该列表到 `FRenderPipelinePlan`。它适合作为自定义管线的基座，但当前尚无正式的生产级管线基于它构建。
+`FSimpleRenderPipeline` 是一个通用容器，内部维护 `LE::Array<IRenderPass*>`。`BuildPasses` 时直接复制该列表到 `FRenderPipelinePlan`。它适合作为自定义管线的基座，但当前尚无正式的生产级管线基于它构建。
 
 ---
 

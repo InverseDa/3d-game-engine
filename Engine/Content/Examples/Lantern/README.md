@@ -1,6 +1,6 @@
 # Lantern import sample
 
-The Lantern model and its Base Color texture are from Khronos glTF Sample Assets at commit `e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea`. Microsoft and sbtron created the model. The copied model files are CC0-1.0. The upstream license document is included under CC-BY-4.0. [Versioned source and credits](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models/Lantern) · [License](Upstream-LICENSE.md)
+The Lantern model and its four PBR textures are from Khronos glTF Sample Assets at commit `e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea`. Microsoft and sbtron created the model. The copied model files are CC0-1.0. The upstream license document is included under CC-BY-4.0. [Versioned source and credits](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models/Lantern) · [License](Upstream-LICENSE.md)
 
 | Upstream file | SHA-256 |
 | --- | --- |
@@ -13,7 +13,7 @@ The Lantern model and its Base Color texture are from Khronos glTF Sample Assets
 
 The sample imports all four PBR maps (BaseColor, MetallicRoughness, Normal, Emissive) together with authored vertex tangents (`TANGENT`) while keeping `Lantern.gltf`'s exact bytes for the manifest digest.
 
-`PreviewRig.json` adds a placement parent, a ground plane, a camera and a directional light. The imported root `0694e55a-83ec-48fe-848b-b73a76ff0104` is a convenient entity to move when checking F5 and the ground shadow.
+`PreviewRig.json` adds a placement parent, a ground plane, a camera, a directional light, a sky atmosphere and a sky light. The imported root `0694e55a-83ec-48fe-848b-b73a76ff0104` is a convenient entity to move when checking F5 and the ground shadow.
 
 ## Win64 PBR acceptance
 

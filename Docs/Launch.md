@@ -1,48 +1,26 @@
 # Launch 模块
 
-## 职责
+`Launch.cpp` 通过 `WinMain` 或 `main` 进入 `LE::GuardedMain`。`Build.ts` 按目标选择应用工厂，两个产品共用 [FEngineLoop](Application.md) 和日志生命周期。
 
-Launch 现在只负责最终 OS 入口和通用 bootstrap：
-
-- `Launch.cpp` 提供 Windows `WinMain` 或其他平台的 `main`。
-- 初始化/关闭 Core 日志设施。
-- 从 `DemoApplication` 工厂取得带 creator-side deleter 的 Application owner。
-- 初始化并驱动 `FEngineLoop`，最后显式 Shutdown。
-
-Launch 不再包含窗口实现、平台消息循环、shader compiler、RHI/RFG/Renderer/World demo
-资源或平台分叉的主循环。
+| 目标 | `LIMITLESS_EDITOR_TARGET` | Launch 的直接依赖 | 工厂 |
+|---|---|---|---|
+| Editor | `1` | Core、EditorView | `CreateEditorApplication()` |
+| Game | `0` | Core、DemoApplication | `CreateDemoApplication()` |
 
 ```text
 WinMain / main
     -> GuardedMain
     -> LE_INIT
-    -> CreateDemoApplication
+    -> CreateEditorApplication / CreateDemoApplication
     -> FEngineLoop::Initialize
        -> RegisterModules / dependency validation / StartupAll
        -> IApplication::Initialize
     -> while FEngineLoop::Tick == Continue
     -> FEngineLoop::Shutdown
-    -> destroy FApplicationPtr in DemoApplication
+    -> destroy FApplicationPtr through the creating module
     -> LE_SHUTDOWN
 ```
 
-## 依赖
+`GuardedMain` 持有 `FApplicationPtr`，引擎循环只借用应用。工厂创建失败或 `Initialize` 失败时返回 `-1`。只要应用已创建，即使初始化失败也会调用 `Shutdown`。成功运行并退出循环时返回 `0`。
 
-```text
-Launch -> Core
-       -> DemoApplication -> Application
-                          -> Platform
-                          -> RHI / RFG / Renderer / World
-```
-
-Launch 对 Application 只有 bootstrap 层的依赖，不包含上述实现类型。Application 生命周期、
-帧阶段、时间与所有权契约见 [Application.md](Application.md)。
-
-## 当前限制
-
-- 运行产品仍使用当前 RFG composite triangle 作为 demo Application。
-- shader runtime compiler 仍依赖外部 `glslangValidator`，但实现已归属
-  `DemoApplication/Private`。
-- 输入事件尚未扩展到键鼠等完整集合。
-- demo Shutdown 和 resize 路径仍有 `WaitIdle`；Phase 3 才处理显式 frames-in-flight。
-- runtime module 当前不支持运行中增删、重启、DLL unload 或 hot reload。
+窗口、输入、场景和渲染资源由各应用及其依赖模块管理。参见[应用装配和帧流程](Architecture.md)与[编辑器操作](Editor.md)。

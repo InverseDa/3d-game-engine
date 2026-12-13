@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>Limitless Engine 现阶段架构</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<div id="le-current-architecture" data-initial-view="overview">
+  <div class="le-meta">2026-12-13 · 源码基线 <code>4205fd8</code> · 当前实现</div>
+  <nav class="le-controls" aria-label="架构视角">
+    <button type="button" class="btn" data-view="overview" aria-pressed="true">整体分层</button>
+    <button type="button" class="btn" data-view="frame" aria-pressed="false">一帧流程</button>
+    <button type="button" class="btn" data-view="snapshot" aria-pressed="false">World 快照</button>
+    <button type="button" class="btn" data-view="render" aria-pressed="false">渲染管线</button>
+    <button type="button" class="btn" data-view="editor" aria-pressed="false">Editor</button>
+    <button type="button" class="btn" data-view="content" aria-pressed="false">内容与 Shader</button>
+    <button type="button" class="btn" data-view="lifetime" aria-pressed="false">所有权与同步</button>
+  </nav>
+  <div class="le-caption">
+    <h2 id="le-architecture-title">整体分层</h2>
+    <div id="le-architecture-subtitle"></div>
+  </div>
+  <div id="le-architecture-graph" aria-labelledby="le-architecture-title"></div>
+  <div class="le-legend" aria-label="图例"><span>实线箭头：调用 / 数据流</span><span>虚线箭头：借用 / 辅助输入</span><span>浅色节点：当前视角的关键边界</span></div>
+  <div id="le-architecture-boundary" class="le-boundary" aria-live="polite"></div>
+</div>
+<style>
+  #le-current-architecture { --le-gap: calc(var(--font-size-base, 14px) * 1); --le-fg: var(--foreground, CanvasText); --le-muted: var(--muted-foreground, GrayText); --le-surface: var(--card, Canvas); --le-border: var(--border, ButtonBorder); --le-series: var(--chart-1, Highlight); color: var(--le-fg); font-family: var(--font-sans, system-ui); }
+  #le-current-architecture .le-meta { color: var(--le-muted); margin-bottom: var(--le-gap); }
+  #le-current-architecture .le-controls { display: flex; flex-wrap: wrap; gap: calc(var(--le-gap) * .5); margin-bottom: var(--le-gap); padding-right: 80px; }
+  #le-current-architecture .le-caption { display: grid; gap: calc(var(--le-gap) * .25); margin-bottom: calc(var(--le-gap) * .5); }
+  #le-current-architecture h2 { margin: 0; font-weight: 500; }
+  #le-current-architecture #le-architecture-subtitle { color: var(--le-muted); }
+  #le-current-architecture .le-graph { display: block; width: 100%; overflow: visible; }
+  #le-current-architecture .le-edge { fill: none; stroke: var(--le-muted); stroke-width: 1.2; }
+  #le-current-architecture .le-borrow { stroke-dasharray: 5 4; }
+  #le-current-architecture .le-box { fill: var(--le-surface); stroke: var(--le-border); stroke-width: 1; }
+  #le-current-architecture .le-box-key { fill: color-mix(in srgb, var(--le-series) 12%, var(--le-surface)); }
+  #le-current-architecture .le-node-content { display: flex; flex-direction: column; justify-content: center; gap: calc(var(--le-gap) * .25); height: 100%; overflow-wrap: anywhere; text-align: center; color: var(--le-fg); }
+  #le-current-architecture .le-node-content strong { font-weight: 500; }
+  #le-current-architecture .le-node-content span { color: var(--le-muted); }
+  #le-current-architecture .le-legend { display: flex; flex-wrap: wrap; gap: var(--le-gap); color: var(--le-muted); margin-top: calc(var(--le-gap) * .5); }
+  #le-current-architecture .le-boundary { margin-top: var(--le-gap); border-top: 1px solid var(--le-border); padding-top: var(--le-gap); }
+  @media (max-width: 480px) { #le-current-architecture .le-controls { padding-right: 0; } }
+</style>
+<script>
+(() => {
+  const root = document.getElementById('le-current-architecture');
+  const graph = root.querySelector('#le-architecture-graph');
+  const title = root.querySelector('#le-architecture-title');
+  const subtitle = root.querySelector('#le-architecture-subtitle');
+  const boundary = root.querySelector('#le-architecture-boundary');
+  // Node: [id, row, column, title, detail, fullWidth, keyBoundary].
+  // Edge: [from, to, borrowed]. The complete compile dependency set is in Architecture.md.
+  const views = {
+    overview: {
+      title: '整体分层与应用装配',
+      subtitle: '从入口到窗口输出；Core 是公共基础层。这里的箭头表示运行关系。',
+      boundary: '边界：Application 驱动生命周期；WorldRenderer 连接 World 与 Renderer；EditorCore 无 ImGui 依赖，但直接依赖 Renderer / RHI。',
+      nodes: [
+        ['launch',0,0,'Launch → FEngineLoop','选择应用工厂 · 注册并启动运行时服务',true],
+        ['editor',1,0,'EditorView','FEditorApplication · 窗口 / UI / GPU 装配'],
+        ['game',1,1,'DemoApplication','FDemoApplication · Game 样例装配'],
+        ['session',2,0,'EditorCore · FEditorSession','选择 / 命令 / 相机 / Gizmo / 内容代'],
+        ['assets',2,1,'AssetLoading + Asset','Catalog / LoadSession / typed Registry'],
+        ['world',3,0,'Scene → World','UUID · Entity / 组件 / Transform / Tick',true],
+        ['snapshot',4,0,'WorldRenderer → RenderSnapshot','验证 / 相机 / CPU 剔除 / 排序 · 借用 payload',true,true],
+        ['renderer',5,0,'Renderer · FSceneRenderer','Shadow / PBR / Sky / IBL / Post / Overlay / UI',true],
+        ['rfg',6,0,'RFG','依赖 / 裁剪 / 屏障 / 主 CommandList 录制'],
+        ['scheduler',6,1,'FrameScheduler','2 个 slot · Acquire / Submit / Present'],
+        ['rhi',7,0,'RHI → Vulkan → Swapchain','GPU graphics queue 执行 · 输出窗口',true],
+        ['base',8,0,'Core + Platform + FileSystem + Reflection','容器 / 内存 / Math / 日志 · 窗口 / 输入 · 持久化与元数据',true]
+      ],
+      edges: [['launch','editor'],['launch','game'],['editor','session'],['game','assets'],['session','world'],['assets','snapshot',true],['world','snapshot'],['snapshot','renderer'],['renderer','rfg'],['rfg','rhi'],['scheduler','rhi'],['editor','scheduler',true],['game','world',true]]
+    },
+    frame: {
+      title: '一帧执行与两个 frame slot',
+      subtitle: 'CPU 主线程同步推进；GPU 提交通过 slot fence 与 semaphore 衔接。',
+      boundary: '边界：CPU 快照只活在 record callback；GPU payload 活过提交。Application Tick index 与 Scheduler 提交帧 index 独立。IBL 变化可能在主帧录制前同步提交并等待。',
+      nodes: [
+        ['time',0,0,'FEngineLoop::Tick','一次时间采样 · 三阶段共享 TickContext',true],
+        ['events',1,0,'① ProcessPlatformEvents','PumpEvents → Input / ImGuiIO',true],
+        ['update',2,0,'② Update · 编辑与 World','F5/F6/F7 / Undo → BeginTick → Fixed → Variable → EndTick',true],
+        ['ui',3,0,'Update · 相机与 UI','会话漫游 / resize → 五面板 → CanvasDrawList',true],
+        ['wait',4,0,'③ Render · ExecuteFrame','Wait 当前槽 fence → 回收 deferred → Reset allocator',true,true],
+        ['acquire',5,0,'AcquireNextImage','取得 BackBuffer · acquire semaphore',true],
+        ['record',6,0,'同步 record callback','BuildRenderSnapshot → Overlay → SceneRenderer / RFG',true,true],
+        ['submit',7,0,'Submit → Present','等待 acquire · 发出 finished semaphore / completion fence',true],
+        ['next',8,0,'切换 slot 0 ↔ slot 1','CPU 后续帧可与已提交 GPU 工作重叠',true]
+      ],
+      edges: [['time','events'],['events','update'],['update','ui'],['ui','wait'],['wait','acquire'],['acquire','record'],['record','submit'],['submit','next']]
+    },
+    snapshot: {
+      title: 'World 到只读渲染快照',
+      subtitle: 'World 只保存逻辑状态和 typed handles，WorldRenderer 执行单向转换。',
+      boundary: '边界：一个 primary camera；最多一个活动方向光、SkyAtmosphere、SkyLight。快照拥有 CPU 数组与文字，Mesh / Material 指针仍借用资源会话。',
+      nodes: [
+        ['scene',0,0,'Scene · 持久 UUID','SceneEntityId ↔ 当前 FEntity'],
+        ['world',0,1,'World · committed Idle','domain + generation · 稠密组件 / 层级'],
+        ['transform',1,0,'Transform cache','Local TRS → parent-first WorldMatrix'],
+        ['handles',1,1,'逻辑组件与资产句柄','Mesh / Camera / Sun / Sky / SkyLight'],
+        ['registry',2,0,'Asset Registry','typed handle → Mesh / Material payload'],
+        ['override',2,1,'Editor 相机 override','按 PrimitiveId 匹配 · 不改作者 Transform'],
+        ['build',3,0,'FWorldRenderer::BuildSnapshot','更新缓存 / 配对校验 / 解析资源 / 候选构建',true,true],
+        ['camera',4,0,'相机与光照提取','Priority 决胜 · View / Projection / sun / sky'],
+        ['meshes',4,1,'网格验证与变换','UV / bounds / normals / LocalToWorld'],
+        ['casters',5,0,'ShadowCasters','主视锥剔除前收集 · 保留屏外投影体'],
+        ['visible',5,1,'Visible Meshes','CPU AABB 视锥剔除 → 确定性排序'],
+        ['published',6,0,'FWorldRenderSnapshot / FRenderScene','完整成功才发布 · Renderer 同步只读消费',true,true]
+      ],
+      edges: [['scene','world'],['world','transform'],['world','handles'],['transform','build'],['handles','build'],['registry','build',true],['override','build',true],['build','camera'],['build','meshes'],['meshes','casters'],['meshes','visible'],['camera','published'],['casters','published'],['visible','published']]
+    },
+    render: {
+      title: '主帧图、天空与 PBR 光照',
+      subtitle: '左侧为主 RFG 路径；右侧为独立同步烘焙。BasePass 已直接完成光照。',
+      boundary: '边界：没有 GBuffer / 独立 Deferred Lighting。RFG 录制后由 Scheduler 提交。Game 的 PostProcess 直写 BackBuffer；Editor 经 ViewportColor → Overlay → Canvas。',
+      nodes: [
+        ['input',0,0,'FRenderScene','camera / visible meshes / casters / sun / sky',true],
+        ['shadow',1,0,'DirectionalShadowPass','1024² D32 · 单方向光 shadow map'],
+        ['bake',1,1,'FSkyEnvironmentBaker','SkyLight 首次使用 / BakeKey 变化时执行',false,true],
+        ['base',2,0,'BasePass · 不透明 PBR','直接光 + 3×3 PCF + IBL + Emissive',false,true],
+        ['env',2,1,'环境 Cube → Irradiance / GGX','128²×6 → 32²×6 / 5-mip 128²×6'],
+        ['sky',3,0,'SkyPass · 可选','Rayleigh / Mie + 太阳盘 · 远平面背景'],
+        ['lut',3,1,'BRDF LUT / BakeFence','256² LUT 初始化一次 · 烘焙提交后等待'],
+        ['hdr',4,0,'SceneColor / SceneDepth','HDR RGBA16F / D32 · 主图持久附件',true],
+        ['post',5,0,'PostProcessPass','ACESFit tone mapping',true],
+        ['game',6,0,'Game 输出','直接写入 Swapchain BackBuffer'],
+        ['viewport',6,1,'Editor · ViewportColor','R8G8B8A8_SRGB 离屏视口'],
+        ['overlay',7,1,'Overlay → Canvas','深度网格 / Gizmo → 视口采样 + UI'],
+        ['present',8,0,'BackBuffer → Submit / Present','RFG 跟踪主图整资源屏障 · Scheduler 管理提交',true]
+      ],
+      edges: [['input','shadow'],['input','bake'],['shadow','base'],['bake','env'],['env','base',true],['lut','base',true],['base','sky'],['sky','hdr'],['base','hdr',true],['hdr','post'],['post','game'],['post','viewport'],['viewport','overlay'],['game','present'],['overlay','present']]
+    },
+    editor: {
+      title: 'Editor 的输入、编辑与显示闭环',
+      subtitle: 'UI、编辑领域和引擎数据各有入口；当前 Session 也协调 GPU 资源生命周期。',
+      boundary: '边界：Inspector 按具体组件字段构建。PBR 因子修改更新会话内共享 Material UBO，Scene 保存只记录 Material ID；当前不持久化这些因子。',
+      nodes: [
+        ['events',0,0,'Platform → ImGuiPlatformBridge','事件 / 快捷键 / 焦点 / 鼠标捕获',true],
+        ['view',1,0,'EditorView · FEditorApplication','Viewport / Outliner / Inspector / Content / Console',true],
+        ['session',2,0,'EditorCore · FEditorSession','选择 ID / scene dirty / 场景和资源服务',false,true],
+        ['imgui',2,1,'ImGui → ImDrawData','CanvasTranslator → FCanvasDrawList'],
+        ['commands',3,0,'CommandHistory / Interaction','128 步 Undo / Redo · Picking / 原生 Gizmo'],
+        ['nav',3,1,'CameraNavigation','会话相机姿态 · 漫游 / Focus'],
+        ['world',4,0,'Scene / World 编辑','实体 / Transform / Camera / Sun / Sky'],
+        ['material',4,1,'Material PBR 因子','WaitForAllFrames → 更新 48B UBO'],
+        ['snapshot',5,0,'RenderSnapshot + OverlayDrawList','世界状态与会话 View · 网格 / 选中框 / Gizmo',true],
+        ['render',6,0,'SceneRenderer → 视口与 UI','共享 Runtime Pass · EditorView 独占 ImGui 适配',true],
+        ['save',7,0,'Save Scene · 持久化支路','Capture / Validate → JSON → FileSystem 原子写',true]
+      ],
+      edges: [['events','view'],['view','session'],['view','imgui'],['session','commands'],['session','nav'],['commands','world'],['session','material'],['world','snapshot'],['nav','snapshot',true],['snapshot','render'],['material','render',true],['imgui','render',true],['world','save']]
+    },
+    content: {
+      title: '内容与 Shader 的生产和消费',
+      subtitle: '左侧为资产链，右侧为 Shader 链；最后汇入同一个 World / Renderer。',
+      boundary: '边界：资产加载与 GPU 上传同步。F6 是候选资产代发布；F7 是 Win64 BasePassPS 及 include 的后台编译预览，兼容性通过后等待旧帧再安装。',
+      nodes: [
+        ['source',0,0,'.gltf + BIN / PNG','AssetImport 也支持 OBJ、.material、PPM'],
+        ['shader',0,1,'Engine/Shaders','Passes .lsf · Common / Contracts / Shading .lsi'],
+        ['cook',1,0,'AssetFormat → .leasset','版本化 payload · Asset UUID / 逻辑路径'],
+        ['offline',1,1,'Builder Shader actions','glslangValidator → 离线 SPIR-V'],
+        ['generation',2,0,'候选代检查与发布','SceneTool / ImportGltf → current.json'],
+        ['preview',2,1,'F7 后台 Node 编译进程','spirv-val / cross / dis → ABI 与源码一致性'],
+        ['load',3,0,'Catalog → LoadSession','Mount / 索引 / 同步解码与缓存',false,true],
+        ['install',3,1,'候选 Shader / Pipeline','等待旧帧 → 成功安装 / 失败保留当前'],
+        ['provider',4,0,'RenderAssetProvider','语义 mip / staging / fence → GPU payload'],
+        ['bundle',4,1,'FEditorShaderBundle','启动读取离线字节码 · F7 仅会话有效'],
+        ['registry',5,0,'Asset Registry + Scene Restore','typed handles · 候选 World / 快照验证'],
+        ['render',5,1,'SceneRenderer / RHI','Shader / Pipeline / GPU textures'],
+        ['publish',6,0,'等待旧帧 → 发布 Scene + Assets','F5 重载场景 / F6 刷新代 · 失败保持当前状态',true,true],
+        ['build',7,0,'LimitlessBuilder · TypeScript / Node','Build.ts → Ninja / VS / Xcode · C++17 + ReflectionGenerator',true]
+      ],
+      edges: [['source','cook'],['cook','generation'],['generation','load'],['load','provider'],['provider','registry'],['registry','publish'],['shader','offline'],['shader','preview'],['offline','bundle'],['preview','install'],['install','render'],['bundle','render'],['provider','render',true],['build','offline',true],['build','generation',true]]
+    },
+    lifetime: {
+      title: '所有权与安全替换边界',
+      subtitle: '实线表示拥有 / 转交，虚线表示借用；资源最终回到创建模块销毁。',
+      boundary: '同步点：slot 复用等自己的 fence；resize / Scene / Shader / 材质替换等在途帧；纹理上传与 IBL 烘焙各等专用 fence。CPU Snapshot 结束不代表 GPU payload 可以释放。',
+      nodes: [
+        ['app',0,0,'Application owner','Window / Device / Swapchain / Scheduler / Renderer',true],
+        ['session',1,0,'Session · SceneAssets','持有 Scene 与资源会话'],
+        ['renderer',1,1,'FSceneRenderer','持久附件 / Pipeline / Shadow / Sky / IBL'],
+        ['scene',2,0,'FScene → FWorld','先于旧资源会话销毁'],
+        ['scheduler',2,1,'FRenderFrameScheduler','拥有 slot 0 / slot 1',false,true],
+        ['load',3,0,'LoadSession → Registry','拥有已注册对象 · provider thunk 销毁'],
+        ['slot',3,1,'每槽独占提交资源','allocator / list / semaphores / fence / deferred'],
+        ['provider',4,0,'Catalog + RenderAssetProvider','Catalog 固定 · Provider 比 LoadSession 活得久'],
+        ['transient',4,1,'RFG-owned transient','录制结束后、提交前转交精确 slot'],
+        ['snapshot',5,0,'callback 栈上 Snapshot','拥有 CPU 代理 · 借用 Mesh / Material payload'],
+        ['retire',5,1,'fence 完成 → 安全回收','creator-side destroy → Reset allocator'],
+        ['shutdown',6,0,'关闭顺序','Drain frames → Session/Assets → Renderer/UI → Device → Window',true]
+      ],
+      edges: [['app','session'],['app','renderer'],['app','scheduler'],['session','scene'],['session','load'],['scheduler','slot'],['load','provider',true],['transient','slot'],['snapshot','load',true],['slot','retire'],['retire','shutdown']]
+    }
+  };
+
+  const NS = 'http://www.w3.org/2000/svg';
+  let active = root.dataset.initialView || 'overview';
+  const saved = window.openai && window.openai.widgetState;
+  if (saved && saved.privateContent && views[saved.privateContent.view]) active = saved.privateContent.view;
+  if (!views[active]) active = 'overview';
+  let lastWidth = 0;
+
+  function element(name, attrs = {}) {
+    const node = document.createElementNS(NS, name);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
+    return node;
+  }
+  function draw() {
+    const view = views[active];
+    const width = Math.max(260, Math.floor(graph.clientWidth || 696));
+    lastWidth = width;
+    const narrow = width < 560;
+    const margin = 20, columnGap = 28, height = 104, rowGap = 32;
+    const columnWidth = (width - 2 * margin - columnGap) / 2;
+    const positions = new Map();
+    view.nodes.forEach((node, index) => {
+      const [id, row, col, label, detail, full, key] = node;
+      positions.set(id, {
+        id, label, detail, key,
+        x: narrow || full ? margin : margin + col * (columnWidth + columnGap),
+        y: 8 + (narrow ? index : row) * (height + rowGap),
+        w: narrow || full ? width - 2 * margin : columnWidth,
+        h: height
+      });
+    });
+    const totalHeight = Math.max(...[...positions.values()].map(n => n.y + n.h)) + 8;
+    const svg = element('svg', {class:'le-graph', width, height:totalHeight, viewBox:`0 0 ${width} ${totalHeight}`, role:'img', 'aria-label':view.title});
+    const desc = element('desc');
+    desc.textContent = view.nodes.map(n => `${n[3]}：${n[4]}`).join('；');
+    svg.append(desc);
+    const defs = element('defs');
+    const marker = element('marker', {id:'le-arch-arrow', viewBox:'0 0 8 8', refX:7, refY:4, markerWidth:7, markerHeight:7, orient:'auto-start-reverse'});
+    marker.append(element('path', {d:'M 0 0 L 8 4 L 0 8 Z', fill:'var(--le-muted)'}));
+    defs.append(marker);
+    svg.append(defs);
+    view.edges.forEach(([from, to, borrowed], index) => {
+      const a = positions.get(from), b = positions.get(to);
+      if (!a || !b) throw new Error(`Unknown diagram edge ${from} → ${to}`);
+      const ax = a.x + a.w / 2, bx = b.x + b.w / 2;
+      let d;
+      if (a.y === b.y) {
+        const forward = b.x > a.x;
+        const sx = forward ? a.x+a.w : a.x;
+        const tx = forward ? b.x : b.x+b.w;
+        d = `M ${sx} ${a.y+a.h/2} L ${tx} ${b.y+b.h/2}`;
+      } else if (b.y > a.y && b.y - a.y < (height + rowGap) * 1.2) {
+        const sy = a.y+a.h, ty = b.y, mid = (sy+ty)/2;
+        d = `M ${ax} ${sy} L ${ax} ${mid} L ${bx} ${mid} L ${bx} ${ty}`;
+      } else {
+        // Route long edges through row gaps; a side entry could cross a peer node
+        // and make the visible arrow look as if it originated from that peer.
+        const right = a.x > margin || b.x > margin || index%2 === 1;
+        const rail = right ? width-7-(index%2)*5 : 7+(index%2)*5;
+        const forward = b.y > a.y;
+        const sy = forward ? a.y+a.h : a.y;
+        const ty = b.y;
+        const sourceLane = sy + (forward ? 10 : -10);
+        const targetLane = ty - 10;
+        d = `M ${ax} ${sy} L ${ax} ${sourceLane} L ${rail} ${sourceLane} L ${rail} ${targetLane} L ${bx} ${targetLane} L ${bx} ${ty}`;
+      }
+      svg.append(element('path', {d, class:`le-edge${borrowed?' le-borrow':''}`, 'marker-end':'url(#le-arch-arrow)'}));
+    });
+    for (const p of positions.values()) {
+      svg.append(element('rect', {x:p.x,y:p.y,width:p.w,height:p.h,rx:6,class:`le-box${p.key?' le-box-key':''}`}));
+      const foreign = element('foreignObject', {x:p.x+12,y:p.y+8,width:p.w-24,height:p.h-16});
+      const content = document.createElementNS('http://www.w3.org/1999/xhtml','div');
+      content.setAttribute('class','le-node-content');
+      const heading = document.createElementNS('http://www.w3.org/1999/xhtml','strong');
+      heading.textContent = p.label;
+      const detail = document.createElementNS('http://www.w3.org/1999/xhtml','span');
+      detail.textContent = p.detail;
+      content.append(heading, detail);
+      foreign.append(content);
+      svg.append(foreign);
+    }
+    graph.replaceChildren(svg);
+    title.textContent = view.title;
+    subtitle.textContent = view.subtitle;
+    boundary.textContent = view.boundary;
+    root.querySelectorAll('button[data-view]').forEach(button => {
+      const selected = button.dataset.view === active;
+      if (!button.dataset.label) button.dataset.label = button.textContent;
+      button.textContent = `${selected ? '✓ ' : ''}${button.dataset.label}`;
+      button.setAttribute('aria-pressed',String(selected));
+    });
+    root.querySelector('.le-legend span').textContent = active === 'lifetime' ? '实线箭头：拥有 / 转交' : '实线箭头：调用 / 数据流';
+  }
+  function select(view, remember) {
+    if (!views[view]) return;
+    active = view;
+    draw();
+    if (remember && window.openai && window.openai.setWidgetState) {
+      window.openai.setWidgetState({modelContent:{architectureView:views[active].title,sourceCommit:'4205fd8'},privateContent:{view:active}}).catch(()=>{});
+    }
+  }
+  root.querySelectorAll('button[data-view]').forEach(button => button.addEventListener('click',()=>select(button.dataset.view,true)));
+  new ResizeObserver(entries => {
+    if (Math.floor(entries[0].contentRect.width) !== lastWidth) draw();
+  }).observe(graph);
+  window.addEventListener('openai:set_globals',event => {
+    const state = event.detail && event.detail.globals && event.detail.globals.widgetState;
+    if (state && state.privateContent) select(state.privateContent.view,false);
+  });
+  draw();
+})();
+</script>
+
+</html>

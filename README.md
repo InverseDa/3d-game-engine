@@ -4,17 +4,18 @@ Limitless Engine is an open-source 3D game engine built with C++ and Vulkan, des
 
 ## About
 
-This engine is developed as an educational and open-source project, providing a foundation for building high-performance 3D games. The Source directory contains all the engine's runtime code, organized into modular components.
+This engine is developed as an educational and open-source project, providing a foundation for building high-performance 3D games. Start with the [Win64 build instructions](Docs/ProjectOverview.md) and the [architecture guide](Docs/Architecture.md). The [desktop editor](Docs/Editor.md) opens the Lantern sample by default.
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](../LICENSE) file for details.
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
 
 ## Source Code
 
-All engine source code is located in the `Source` directory, including:
+All engine source code is located in the `Engine/Source` directory, including:
 
 - Runtime modules and core engine functionality
+- Editor, content tools and C++ tests
 - Third-party library integrations
 - Platform-specific implementations
 

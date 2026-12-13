@@ -1,10 +1,14 @@
 # 静态 glTF 导入与预览
 
-首版读取 glTF 2.0 的 `.gltf`、同一内容根内的外置 BIN 以及 Base Color PNG。每次选择一个静态 scene，转换有索引的三角形、位置、法线、UV 和节点 TRS。多 primitive 节点的每次绘制各有一条普通 Scene 网格记录。当前不透明 BasePass 使用 Base Color、Lambert 光照和 nearest/clamp/mip 0，转换时会报告被忽略的材质通道。GLB、动画、矩阵节点、压缩、透明材质和扩展超出此版本的范围。
+`AssetImport` 读取 glTF 2.0 的 `.gltf` 文档，以及同一内容根中的外置 BIN 和 PNG。每次选择一个静态场景。几何体需要有索引的三角形、位置和法线，使用纹理时还需要 UV。节点使用 TRS，多 primitive 节点的每次绘制各生成一条 Scene 网格记录。导入器会正交化已有切线。使用法线贴图而缺少切线时，会根据 UV 生成切线。当前不支持 GLB、动画、矩阵节点、压缩和透明材质。
+
+不透明 BasePass 使用金属度与粗糙度 PBR 模型。Base Color 和 Emissive 纹理按 sRGB 解码，金属度、粗糙度、法线和遮蔽使用线性数据。金属度取 B 通道，粗糙度取 G 通道，遮蔽取 R 通道。预览使用三线性过滤、各向异性和边缘钳制。`sampler_approximation` 表示预览对原采样器做了近似，检查结果仍以 `ok` 字段为准。
+
+[Lantern 清单](../Engine/Content/Examples/Lantern/Import.json) 绑定三个网格、一份材质和四张纹理。`preview` 另行绑定地面网格与材质。[PreviewRig.json](../Engine/Content/Examples/Lantern/PreviewRig.json) 提供场景摆放、地面、相机、方向光、大气和天光。完整样例使用 [Scene v3](SceneFormat.md)，包含 13 个实体，默认机位可见 4 个网格。
 
 ## Win64 样例
 
-在仓库根目录构建 `Limitless` 的 Win64 Debug Game。构建会生成 `LanternContent/current.json` 以及当前版本的 `Assets` 和 `Scene.json`。保留 `Shaders` 在 EXE 旁边。以下命令选定已发布版本，把场景另存为可编辑副本并启动。
+在仓库根目录按[项目总览](ProjectOverview.md)构建 Win64 Debug Game 和 SceneTool。构建会生成 `LanternContent/current.json` 以及当前版本的 `Assets` 和 `Scene.json`。保留 `Shaders` 在 EXE 旁边。以下命令选定已发布版本，把场景另存为可编辑副本并启动。
 
 ```powershell
 $game = (Resolve-Path 'Engine/Binaries/Win64/Debug/Limitless/Game').Path
@@ -13,9 +17,16 @@ $release = Get-Content -Raw -LiteralPath (Join-Path $output 'current.json') | Co
 $content = Join-Path $output "generations/$($release.generation)"
 $author = Join-Path (Get-Location).Path ('Engine/Intermediate/LanternScene-' + [guid]::NewGuid() + '.json')
 Copy-Item -LiteralPath (Join-Path $content 'Scene.json') -Destination $author
-$env:LIMITLESS_DEMO_CONTENT = $content
-$env:LIMITLESS_DEMO_SCENE = $author
-Start-Process -FilePath (Join-Path $game 'LimitlessGame.exe')
+$previousContent = $env:LIMITLESS_DEMO_CONTENT
+$previousScene = $env:LIMITLESS_DEMO_SCENE
+try {
+    $env:LIMITLESS_DEMO_CONTENT = $content
+    $env:LIMITLESS_DEMO_SCENE = $author
+    Start-Process -FilePath (Join-Path $game 'LimitlessGame.exe') -WorkingDirectory $game
+} finally {
+    $env:LIMITLESS_DEMO_CONTENT = $previousContent
+    $env:LIMITLESS_DEMO_SCENE = $previousScene
+}
 ```
 
 可按场景实体 UUID 修改副本中的 `transform`。每次编辑后用无窗口工具确认 JSON、场景层级和挂载的资产引用，再回到 Game 按 F5。
@@ -59,6 +70,7 @@ try {
 先构建 `AssetImport` 和 `SceneTool` 的 Win64 Debug Program。`inspect` 和 `check` 都以一个 JSON 对象报告结果，`check` 在内存验证导入计划和编码。传入 `--output` 时，`check` 还会与当前已发布的身份快照比较。
 
 ```powershell
+$sceneTool = (Resolve-Path 'Engine/Binaries/Win64/Debug/SceneTool/Program/SceneTool.exe').Path
 $importer = (Resolve-Path 'Engine/Binaries/Win64/Debug/AssetImport/Program/AssetImport.exe').Path
 $command = 'Engine/Builder/Source/Content/ImportGltf.ts'
 $manifest = 'Engine/Content/Examples/Lantern/Import.json'

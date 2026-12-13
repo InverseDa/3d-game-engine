@@ -7,9 +7,7 @@
 `FRuntimeModuleRegistry`。
 `FEngineLoop` 只借用 `IApplication`；它会调用生命周期函数，但不会销毁对象。
 
-当前 Phase 6 BasePass vertical slice 是第一个真实场景 consumer，位于独立的
-`DemoApplication` 模块。其工厂返回带 creator-side destroy thunk 的
-`FApplicationPtr`，因此 Editor 构建中对象始终回到 `DemoApplication.dll` 销毁。
+[Launch](Launch.md) 按构建目标选择工厂。Editor 由 `EditorView` 创建应用，Game 由 `DemoApplication` 创建应用。两个工厂都返回 `FApplicationPtr`，由创建对象的模块执行销毁。
 
 ```text
 Launch (entry/bootstrap)
@@ -22,8 +20,9 @@ Launch (entry/bootstrap)
          -> IApplication::Shutdown
          -> FRuntimeModuleRegistry::ShutdownAll
 
+EditorView      -> EditorCore / ImGui / Platform / RHI / Renderer
 DemoApplication -> Platform / RHI / RFG / Renderer / World
-Application     -> Core / PlatformTime implementation
+Application     -> Core / Platform
 ```
 
 ## Runtime module 注册与所有权
@@ -94,17 +93,12 @@ Elapsed。
   render-finished semaphore、initially-signaled fence 和 deferred releases。Update 负责 minimize
   与显式 resize/retry；Render 驱动两槽 Acquire/record/Submit/Present 并处理
   Suboptimal/OutOfDate/Error。
-- Demo 从磁盘加载场景。样例含一个主相机和两个共享网格及材质的实体。WorldRenderer 用
-  实际 SceneColor extent 构建 immutable snapshot，执行 frustum culling 与 deterministic sort，
-  Renderer 录制 `BasePass -> CompositeToBackBufferPass`。BasePass 清除并写入 B8G8R8A8
-  SceneColor 和 D32 depth；即使可见 mesh 为零，Composite 仍输出 SceneColor clear 值。
+- Game 默认加载 `DemoContent`。WorldRenderer 按渲染目标尺寸提取快照，执行视锥剔除与确定性排序。Renderer 将场景写入浮点 HDR SceneColor，再通过 `PostProcessPass` 输出到交换链。Lantern 还会执行 `ShadowDepth` 和 `SkyPass`，详见[渲染管线](Renderer.md)。
 - 正常成功帧不再调用 `WaitIdle`。resize 先等待实际 InFlight 槽，swapchain 底层重建和
   terminal shutdown 仍允许 exceptional idle。Renderer 将 RFG-owned texture/buffer transient
   的 ownership 转交给当前 frame slot；它们只在该槽 fence 完成后、allocator reset 前回收。
   imported resources 始终保持外部所有权。
-- Resize 等待已提交帧，构造候选 SceneColor、depth、views、sampler、bind group 和 Composite
-  pipeline。候选完整后交换并销毁旧资源。BasePass 的附件格式固定，pipeline 由应用单独持有，
-  材质句柄可在多个实体间共享并跨 resize 使用。候选失败时保留之前的渲染资源。
+- Resize 等待已提交帧，再创建并切换与新尺寸匹配的渲染资源。
 - 关闭时先停止帧调度，再销毁 Scene、资源会话及共享 BasePass pipeline，
   最后销毁设备。
 - 所有 RHI 对象通过 `RHI::DestroyResource` 回到 RHI 模块走 virtual destructor；上层 DLL

@@ -32,6 +32,12 @@ Limitless Editor 是 Limitless Engine 的交互式桌面编辑器（Stage 2A / 2
 - `LIMITLESS_EDITOR_CONTENT` + `LIMITLESS_DEMO_SCENE`：挂载自定义发布代目录与独立作者场景文件（配合 **F6** 刷新资产代）。
 - `LIMITLESS_EDITOR_SHADER_ROOT`：指向仓库根目录以启用 **F7** `BasePassPS.lsf` 及其递归 include 热预览（详见 [EditorShaderPreview.md](EditorShaderPreview.md)）。
 
+## 场景保存范围
+
+`Ctrl+S` 写入当前场景的 JSON。直接打开 Lantern 样例时，目标位于构建输出的 `LanternContent/generations/<UUID>` 中。重导入并切换到新版本后，Editor 会读取新版本中的场景。需要长期保留的修改请使用[独立作者场景](GltfImport.md)，并将副本保存在生成目录之外。
+
+Inspector 调整的 PBR 因子作用于会话中共享同一 Material UUID 的所有网格。可以撤销、重做或重置这些调整。场景只记录材质引用，保存场景不会把因子写回材质源文件或 `.leasset`。
+
 ## 主菜单与五大核心面板
 
 ### 主菜单栏
