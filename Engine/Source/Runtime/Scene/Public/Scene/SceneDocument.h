@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Asset/AssetTypes.h"
+#include "Asset/MaterialParameters.h"
 #include "Containers/Array.h"
 #include "Containers/String.h"
 #include "World/SkyLight.h"
@@ -9,7 +10,7 @@
 namespace LE
 {
 
-inline constexpr uint32 SceneDocumentVersion = 3;
+inline constexpr uint32 SceneDocumentVersion = 5;
 inline constexpr std::size_t MaxSceneDocumentBytes = 64 * 1024 * 1024;
 inline constexpr std::size_t MaxSceneEntities = 65536;
 inline constexpr std::size_t MaxSceneNameBytes = 1024;
@@ -25,6 +26,7 @@ struct FSceneMeshRecord
     FAssetId Material;
     String DebugName;
     uint64 SortKey = 0;
+    FMaterialOverrides MaterialOverrides;
 };
 
 struct FSceneCameraRecord
@@ -70,9 +72,10 @@ struct FSceneSkyLightRecord
 
 struct FSceneEntityRecord
 {
-    explicit FSceneEntityRecord(IAllocator& Allocator = GetDefaultAllocator()) noexcept : Mesh(Allocator), Camera(Allocator) {}
+    explicit FSceneEntityRecord(IAllocator& Allocator = GetDefaultAllocator()) noexcept : Name(Allocator), Mesh(Allocator), Camera(Allocator) {}
 
     FSceneEntityId Id;
+    String Name;
     FSceneEntityId Parent;
     FTransform Transform;
     FSceneMeshRecord Mesh;
@@ -123,6 +126,8 @@ struct FSceneDocumentDiagnostic
     FSceneEntityId Entity;
     StringView Field;
 };
+
+SCENE_API bool IsValidSceneEntityName(StringView Name) noexcept;
 
 // Decode and encode preserve Out on failure. Decode sorts records by persistent
 // entity ID. Diagnostics borrow only static field names; 0 line/column means

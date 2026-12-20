@@ -120,6 +120,44 @@ int TestDirectionalLightDocument()
     return Failures;
 }
 
+int TestMaterialDocument()
+{
+    String Source;
+    String V5;
+    FSceneDocument Document;
+    String Encoded;
+    FSceneDocument Decoded;
+    constexpr char Fields[] = R"("materialOverrides": {"roughness":0.25, "baseColor":[1,0,0], "metallic":0.5, "normalScale":2, "occlusionStrength":0.1, "emissive":[3,2,1]}, "sortKey":)";
+    if (!ReplaceOnce(SceneText, R"("version": 1)", R"("version": 5)", Source) || !ReplaceOnce(Source.View(), R"("sortKey":)", Fields, V5) ||
+        DecodeSceneDocument(V5.View(), Document) != EResult::Success || EncodeSceneDocument(Document, Encoded) != EResult::Success ||
+        DecodeSceneDocument(Encoded.View(), Decoded) != EResult::Success)
+        return Check(false, "round-trip scene v5 with inline overrides");
+    const auto& Values = Decoded.Entities[1].Mesh.MaterialOverrides;
+    int Failures = Check(Values.Mask == FMaterialOverrides::All && Values == Document.Entities[1].Mesh.MaterialOverrides &&
+                         Values.Values.BaseColor == Math::Vector3f(1,0,0) && Values.Values.EmissiveFactor == Math::Vector3f(3,2,1) &&
+                         Values.Values.RoughnessFactor == 0.25f && Values.Values.MetallicFactor == 0.5f &&
+                         Values.Values.NormalScale == 2.0f && Values.Values.OcclusionStrength == 0.1f, "preserve all six PBR fields");
+    const FInvalidEdit Invalid[] = {
+        {R"("version": 5)", R"("version": 4)", EResult::UnknownField, {}},
+        {Fields, R"("materialOverrides": {}, "sortKey":)", EResult::InvalidValue, {}},
+        {R"("roughness":0.25)", R"("roughness":1.1)", EResult::InvalidValue, {}},
+        {R"("roughness":0.25)", R"("roughness":0.5,"roughness":0.2)", EResult::DuplicateField, {}},
+        {R"("roughness":0.25)", R"("albedo":0.2)", EResult::UnknownField, {}},
+        {R"("normalScale":2)", R"("normalScale":-1)", EResult::InvalidValue, {}},
+    };
+    for (const auto& Edit : Invalid)
+    {
+        String Bad;
+        Failures += Check(ReplaceOnce(V5.View(), Edit.Old, Edit.Replacement, Bad) && DecodeSceneDocument(Bad.View(), Document) == Edit.Result &&
+                          Document.Entities.Size() == 3 && Document.Entities[1].Mesh.MaterialOverrides == Values, "reject invalid overrides without changing the destination");
+    }
+    Document.Entities[1].Mesh.MaterialOverrides = {};
+    String Legacy;
+    Failures += Check(EncodeSceneDocument(Document, Legacy) == EResult::Success && DecodeSceneDocument(SceneText, Decoded) == EResult::Success &&
+                      EncodeSceneDocument(Decoded, Encoded) == EResult::Success && Encoded.View() == Legacy.View(), "dropping overrides restores canonical legacy bytes");
+    return Failures;
+}
+
 int TestLegacyCanonicalDocument()
 {
     constexpr char Legacy[] = "{\n  \"version\": 1,\n  \"entities\": [\n"
@@ -156,7 +194,7 @@ int RunSceneDocumentTests()
     std::swap(Document.Entities[0], Document.Entities[2]);
 
     const FInvalidEdit Cases[] = {
-        {R"("version": 1)", R"("version": 4)", EResult::UnsupportedVersion, "version"},
+        {R"("version": 1)", R"("version": 6)", EResult::UnsupportedVersion, "version"},
         {R"("version": 1)", R"("version": 1, "vers\u0069on": 1)", EResult::DuplicateField, "version"},
         {R"(, "scale": [1,1,1])", "", EResult::MissingField, "scale"},
         {R"("scale": [1,1,1])", R"("scale": [1,1,1], "unknown": false)", EResult::UnknownField, {}},
@@ -275,6 +313,28 @@ int RunSceneDocumentTests()
                       EncodedV3.View() == EncodedV3Again.View(),
                       "Scene v3 encodes deterministically and round-trips");
 
+    if (DocV3.Entities.Size() == 3)
+    {
+        const StringView Name = "\xe7\x81\xaf\xe6\x9e\xb6 \"A\"";
+        String Named, Again, Old;
+        FSceneDocument Reloaded;
+        Failures += Check(DocV3.Entities[0].Name.TryAssign(Name) &&
+                          EncodeSceneDocument(DocV3, Named) == EResult::Success &&
+                          DecodeSceneDocument(Named.View(), Reloaded) == EResult::Success && Reloaded.Entities.Size() == 3 &&
+                          Reloaded.Entities[0].Name == Name && Reloaded.Entities[2].bHasSkyLight &&
+                          EncodeSceneDocument(Reloaded, Again) == EResult::Success && Named == Again &&
+                          ReplaceOnce(Named.View(), R"("version": 4)", R"("version": 3)", Old) &&
+                          DecodeSceneDocument(Old.View(), Reloaded, &DiagV3) == EResult::UnknownField && DiagV3.Field == StringView("name") &&
+                          Reloaded.Entities[0].Name == Name, "v4 names round-trip, stay independent of sky fields and require v4");
+        DocV3.Entities[0].Name.Clear();
+        Failures += Check(EncodeSceneDocument(DocV3, Again) == EResult::Success && Again == EncodedV3,
+                          "Clearing the last name restores the old canonical scene");
+        Failures += Check(DecodeSceneDocument(R"({"version":4,"entities":[{"id":"20000000-0000-4000-8000-000000000003","name":""}]})",
+                                              Reloaded) == EResult::InvalidValue &&
+                          !IsValidSceneEntityName("a\nb") && !IsValidSceneEntityName("\xc0\x80"),
+                          "Reject empty, multiline and invalid UTF-8 names");
+    }
+
     // Reject v3 components inside v2 document
     String V2WithSky;
     Failures += Check(ReplaceOnce(SceneV3Text, R"("version": 3)", R"("version": 2)", V2WithSky) &&
@@ -301,6 +361,6 @@ int RunSceneDocumentTests()
     DupSkyDoc.Entities.Back().SkyLight.Intensity = 99.0f;
     Failures += Check(ValidateSceneDocument(DupSkyDoc, &DiagV3) == EResult::InvalidValue && DiagV3.Field == StringView("intensity"), "reject out-of-range SkyLight intensity");
 
-    return Failures + TestDirectionalLightDocument() + TestLegacyCanonicalDocument();
+    return Failures + TestDirectionalLightDocument() + TestLegacyCanonicalDocument() + TestMaterialDocument();
 }
 } // namespace LE

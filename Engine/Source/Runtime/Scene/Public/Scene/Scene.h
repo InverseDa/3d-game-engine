@@ -62,6 +62,9 @@ public:
     bool TryCreateEntity(FSceneEntityId Id, FEntity& OutEntity) noexcept;
     bool TryFindEntity(FSceneEntityId Id, FEntity& OutEntity) const noexcept;
     bool TryGetEntityId(FEntity Entity, FSceneEntityId& OutId) const noexcept;
+    StringView GetEntityName(FEntity Entity) const noexcept;
+    // An empty value removes the optional name. No component debug names are changed.
+    bool TrySetEntityName(FEntity Entity, StringView Name) noexcept;
     Span<const FEntity> GetEntities() const noexcept { return Identities.GetEntities(); }
     Span<const FSceneEntityId> GetEntityIds() const noexcept { return Identities.GetComponents(); }
 
@@ -78,6 +81,7 @@ private:
 
     // World is destroyed before its attached identity storage.
     TComponentStorage<FSceneEntityId> Identities;
+    TComponentStorage<String> Names;
     FWorld World;
 };
 

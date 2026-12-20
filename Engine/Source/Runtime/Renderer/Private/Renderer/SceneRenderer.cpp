@@ -13,6 +13,7 @@
 #include "Renderer/SceneRenderPipeline.h"
 #include "Renderer/SkyPass.h"
 #include "Renderer/RenderAssetProvider.h"
+#include "Renderer/MaterialInstanceBindings.h"
 #include "Renderer/RenderResourceOwnership.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/ShaderContracts.h"
@@ -519,6 +520,7 @@ struct FSceneRenderer::FState
     bool bOverlayEnabled = false;
     bool bSkyEnabled = false;
     FCanvasFrameSlot CanvasSlots[CanvasSlotCount];
+    FMaterialInstanceBindings MaterialSlots[FRenderFrameScheduler::FrameSlotCount];
     FSkyEnvironmentBaker SkyEnvironment;
     FDirectionalShadowMaps ShadowMaps;
     UniquePtr<FBasePassShaderPipeline> BasePass;
@@ -811,6 +813,10 @@ ERenderFrameRecordResult FSceneRenderer::RecordFrame(FRenderFrameScope& Frame, F
     Desc.BasePassResources.SceneDepthView = Targets.DepthView.Get();
     Desc.BasePassResources.Pipeline = State->BasePass->Pipeline.Get();
     Desc.BasePassResources.View = ShadowFrame.View;
+    if (!State->MaterialSlots[Frame.GetSlotIndex()].Prepare(State->Device, Scene, Desc.BasePassResources))
+    {
+        return ERenderFrameRecordResult::Error;
+    }
     Desc.SkyPass = bUseSkyPass ? &SkyPass : nullptr;
     Desc.PostProcessResources.SceneColorTexture = Targets.Color.Get();
     Desc.PostProcessResources.SceneColorView = Targets.ColorView.Get();
@@ -974,6 +980,10 @@ ERenderFrameRecordResult FSceneRenderer::RecordFrameWithCanvas(FRenderFrameScope
     Desc.BasePassResources.SceneDepthView = Targets.DepthView.Get();
     Desc.BasePassResources.Pipeline = State->BasePass->Pipeline.Get();
     Desc.BasePassResources.View = ShadowFrame.View;
+    if (!State->MaterialSlots[Frame.GetSlotIndex()].Prepare(State->Device, Scene, Desc.BasePassResources))
+    {
+        return ERenderFrameRecordResult::Error;
+    }
     Desc.SkyPass = bUseSkyPass ? &SkyPass : nullptr;
     Desc.PostProcessResources.SceneColorTexture = Targets.Color.Get();
     Desc.PostProcessResources.SceneColorView = Targets.ColorView.Get();

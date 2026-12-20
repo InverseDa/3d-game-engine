@@ -5,6 +5,8 @@
 #include "Math/MathUtility.h"
 #include "Renderer/RenderFrameScheduler.h"
 #include "Renderer/SceneRenderer.h"
+#include "Templates/Move.h"
+#include "World/DirectionalLight.h"
 #include "World/SkyAtmosphere.h"
 #include "World/SkyLight.h"
 
@@ -35,6 +37,40 @@ struct FEditorSession::FSceneAssets final
 
 namespace
 {
+
+bool BuildNewScene(UniquePtr<FScene>& OutScene) noexcept
+{
+    UniquePtr<FScene> Candidate;
+    if (!FScene::Create(Candidate))
+    {
+        return false;
+    }
+    FWorld& World = Candidate->GetWorld();
+    auto Add = [&](auto* Storage, const auto& Component, FEntity& Entity)
+    {
+        FSceneEntityId Id;
+        return Storage && FSceneEntityId::TryGenerate(Id) && Candidate->TryCreateEntity(Id, Entity) &&
+               World.TryAddComponent(*Storage, Entity, Component) == EComponentMutationResult::Added;
+    };
+
+    FEntity Camera, Sun, Sky, Ambient;
+    FTransform Pose;
+    Pose.Translation = Math::Vector3f(0.0f, 2.0f, 6.0f);
+    Pose.Rotation = Math::Quaternionf::FromAxisAngle(Math::Vector3f(1.0f, 0.0f, 0.0f), -0.3f);
+    FWorldCameraComponent Lens;
+    FWorldDirectionalLightComponent Light;
+    Light.Direction = Math::Vector3f(-0.5f, -1.0f, -0.35f);
+    if (!Lens.DebugName.TryAssign("Main Camera") || !Add(World.GetCameraComponents(), Lens, Camera) ||
+        World.TryAddTransform(Camera, Pose) != EComponentMutationResult::Added ||
+        !Add(World.GetDirectionalLightComponents(), Light, Sun) ||
+        !Add(World.GetSkyAtmosphereComponents(), FWorldSkyAtmosphereComponent{}, Sky) ||
+        !Add(World.GetSkyLightComponents(), FWorldSkyLightComponent{}, Ambient))
+    {
+        return false;
+    }
+    OutScene = Move(Candidate);
+    return true;
+}
 
 void LogAssetFailure(const FAssetLoadDiagnostic& Diagnostic) noexcept
 {
@@ -121,6 +157,24 @@ EFileSystemResult ResolveAuthorScenePath(StringView Path, String& Out) noexcept
     return ResolveContentFile(Path.Substr(0, NameOffset), Path.Substr(NameOffset, Path.Size() - NameOffset), Out);
 }
 
+template <typename T> bool HasOtherActive(const TComponentStorage<T>* Storage, FEntity Except = {}) noexcept
+{
+    if (Storage == nullptr)
+    {
+        return false;
+    }
+    const auto Entities = Storage->GetEntities();
+    const auto Components = Storage->GetComponents();
+    for (std::size_t Index = 0; Index < Components.Size(); ++Index)
+    {
+        if (Entities[Index] != Except && Components[Index].bActive)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool IsFiniteVec3(const Math::Vector3f& V) noexcept
 {
     return Math::IsFinite(V.Values[0]) && Math::IsFinite(V.Values[1]) && Math::IsFinite(V.Values[2]);
@@ -200,6 +254,7 @@ void FEditorSession::ShutdownLogBuffer() noexcept
 
 bool FEditorSession::Startup(StringView InExecutableDirectory, FRenderFrameScheduler& Scheduler, FSceneRenderer& Renderer) noexcept
 {
+    if (IsPlaying()) return false;
     static_cast<void>(ExecutableDirectory.TryAssign(InExecutableDirectory));
 
     if (const char* const EditorContent = std::getenv("LIMITLESS_EDITOR_CONTENT"))
@@ -217,7 +272,8 @@ bool FEditorSession::Startup(StringView InExecutableDirectory, FRenderFrameSched
         const char* CatalogError = nullptr;
         const auto Catalog = BuildContentCatalog(AssetRoot.View(), CatalogError);
         const String ScenePath = SceneOverride != nullptr ? String(SceneOverride) : JoinEditorPath(ContentRoot.View(), "Scene.json");
-        if (!Catalog || PublishScene(ScenePath.View(), Catalog, Scheduler, Renderer, false).Error != nullptr)
+        if (!Catalog || PublishScene(SceneOverride ? EEditorDocumentKind::Author : EEditorDocumentKind::Sample,
+                                     ScenePath.View(), Catalog, Scheduler, Renderer).Error != nullptr)
         {
             return false;
         }
@@ -243,6 +299,7 @@ void FEditorSession::Shutdown(FRenderFrameScheduler* Scheduler) noexcept
     {
         Scheduler->WaitForAllFrames();
     }
+    Play = {};
     Scene.Reset();
     Assets.Reset();
     CommandHistory.Clear();
@@ -250,11 +307,15 @@ void FEditorSession::Shutdown(FRenderFrameScheduler* Scheduler) noexcept
     SelectedEntity = {};
     NavigationSceneCameraId = {};
     NavigationCameraId = {};
-    bSceneDirty = false;
+    ActiveScenePath.Clear();
+    ContentPublicationRoot.Clear();
+    ActiveGeneration = {};
+    DocumentKind = EEditorDocumentKind::Author;
 }
 
 bool FEditorSession::MountHeadlessScene(UniquePtr<FScene> InScene, SharedPtr<FAssetCatalog> InCatalog, StringView InScenePath) noexcept
 {
+    if (IsPlaying()) return false;
     if (!InScene)
     {
         return false;
@@ -264,17 +325,40 @@ bool FEditorSession::MountHeadlessScene(UniquePtr<FScene> InScene, SharedPtr<FAs
     {
         Assets = TryMakeUnique<FSceneAssets>(InCatalog);
     }
-    Scene = std::move(InScene);
+    Scene = Move(InScene);
     CommandHistory.Clear();
     ViewportInteraction.CancelDrag();
     static_cast<void>(ActiveScenePath.TryAssign(InScenePath));
-    bSceneDirty = false;
+    ContentPublicationRoot.Clear();
+    ActiveGeneration = {};
+    DocumentKind = EEditorDocumentKind::Author;
     ReconcileSelection();
     return true;
 }
 
+bool FEditorSession::NewScene(FRenderFrameScheduler& Scheduler, FSceneRenderer& Renderer) noexcept
+{
+    return PublishScene(EEditorDocumentKind::Untitled, {}, Assets ? Assets->Catalog : SharedPtr<FAssetCatalog>{},
+                        Scheduler, Renderer).Error == nullptr;
+}
+
+bool FEditorSession::OpenScene(StringView Path, FRenderFrameScheduler& Scheduler, FSceneRenderer& Renderer) noexcept
+{
+    if (IsPlaying()) return false;
+    String Resolved;
+    const auto FileResult = ResolveAuthorScenePath(Path, Resolved);
+    if (FileResult != EFileSystemResult::Success)
+    {
+        LE_LOG(LogEditor, Error, "Cannot open scene '{}': {}.", String(Path).Data(), DescribeFileSystemResult(FileResult));
+        return false;
+    }
+    return PublishScene(EEditorDocumentKind::Author, Resolved.View(), Assets ? Assets->Catalog : SharedPtr<FAssetCatalog>{},
+                        Scheduler, Renderer).Error == nullptr;
+}
+
 bool FEditorSession::OpenSample(EEditorSampleKind Sample, FRenderFrameScheduler& Scheduler, FSceneRenderer& Renderer) noexcept
 {
+    if (IsPlaying()) return false;
     if (ExecutableDirectory.IsEmpty())
     {
         LE_LOG(LogEditor, Error, "Cannot open sample '{}': executable directory is not configured.", GetEditorSampleDisplayName(Sample));
@@ -299,7 +383,7 @@ bool FEditorSession::OpenSample(EEditorSampleKind Sample, FRenderFrameScheduler&
         {
             return false;
         }
-        if (PublishScene(Generation.ScenePath.View(), Catalog, Scheduler, Renderer, false).Error != nullptr)
+        if (PublishScene(EEditorDocumentKind::Sample, Generation.ScenePath.View(), Catalog, Scheduler, Renderer).Error != nullptr)
         {
             return false;
         }
@@ -317,7 +401,7 @@ bool FEditorSession::OpenSample(EEditorSampleKind Sample, FRenderFrameScheduler&
     {
         return false;
     }
-    if (PublishScene(ScenePath.View(), Catalog, Scheduler, Renderer, false).Error != nullptr)
+    if (PublishScene(EEditorDocumentKind::Sample, ScenePath.View(), Catalog, Scheduler, Renderer).Error != nullptr)
     {
         return false;
     }
@@ -329,12 +413,12 @@ bool FEditorSession::OpenSample(EEditorSampleKind Sample, FRenderFrameScheduler&
 
 bool FEditorSession::ReloadActiveScene(FRenderFrameScheduler& Scheduler, FSceneRenderer& Renderer) noexcept
 {
-    if (!Assets || !Assets->Catalog || ActiveScenePath.IsEmpty())
+    if (!CanReload())
     {
         LE_LOG(LogEditor, Warn, "Cannot reload scene: no active scene mounted.");
         return false;
     }
-    if (PublishScene(ActiveScenePath.View(), Assets->Catalog, Scheduler, Renderer, false).Error == nullptr)
+    if (PublishScene(DocumentKind, ActiveScenePath.View(), Assets ? Assets->Catalog : SharedPtr<FAssetCatalog>{}, Scheduler, Renderer).Error == nullptr)
     {
         LE_LOG(LogEditor, Info, "Scene reload accepted '{}'.", ActiveScenePath.Data());
         PendingPresentationReport = EPresentationReport::Reloaded;
@@ -347,7 +431,7 @@ bool FEditorSession::ReloadActiveScene(FRenderFrameScheduler& Scheduler, FSceneR
 
 bool FEditorSession::RefreshPublishedGeneration(FRenderFrameScheduler& Scheduler, FSceneRenderer& Renderer) noexcept
 {
-    if (ContentPublicationRoot.IsEmpty())
+    if (!CanRefresh())
     {
         LogEditorContentRefresh("rejected", "publication_not_configured", {});
         return false;
@@ -377,31 +461,8 @@ bool FEditorSession::RefreshPublishedGeneration(FRenderFrameScheduler& Scheduler
         return false;
     }
 
-    // If the active scene was pointing into the previous published generation's Scene.json
-    // (default Lantern sample), advance to the new generation's Scene.json; otherwise keep
-    // the separate author scene path (LIMITLESS_EDITOR_CONTENT workflow).
-    String TargetScenePath;
-    bool bUsingGeneratedScene = false;
-    const StringView GenMarker("generations/");
-    const StringView ActiveView = ActiveScenePath.View();
-    if (ActiveView.Size() >= GenMarker.Size())
-    {
-        for (std::size_t Offset = 0; Offset + GenMarker.Size() <= ActiveView.Size(); ++Offset)
-        {
-            if (ActiveView.Substr(Offset, GenMarker.Size()) == GenMarker)
-            {
-                bUsingGeneratedScene = true;
-                break;
-            }
-        }
-    }
-    if (!TargetScenePath.TryAssign(bUsingGeneratedScene ? Candidate.ScenePath.View() : ActiveScenePath.View()))
-    {
-        LogEditorContentRefresh("rejected", "scene_allocation_failed", Candidate.Id);
-        return false;
-    }
-
-    const auto Result = PublishScene(TargetScenePath.View(), Catalog, Scheduler, Renderer, true);
+    const StringView Path = DocumentKind == EEditorDocumentKind::Sample ? Candidate.ScenePath.View() : ActiveScenePath.View();
+    const auto Result = PublishScene(DocumentKind, Path, Catalog, Scheduler, Renderer, true);
     if (Result.Error != nullptr)
     {
         LogEditorContentRefresh("rejected", Result.Error, Candidate.Id);
@@ -413,8 +474,24 @@ bool FEditorSession::RefreshPublishedGeneration(FRenderFrameScheduler& Scheduler
     return true;
 }
 
+FEditorSaveResult FEditorSession::SaveSceneAs(StringView Path) noexcept
+{
+    return WriteScene(Path, true);
+}
+
 FEditorSaveResult FEditorSession::SaveActiveScene(StringView OverridePath) noexcept
 {
+    if (OverridePath.IsEmpty() && RequiresSaveAs())
+    {
+        return {false, String("Choose a file with Save Scene As.")};
+    }
+    return WriteScene(OverridePath.IsEmpty() ? ActiveScenePath.View() : OverridePath, false);
+}
+
+FEditorSaveResult FEditorSession::WriteScene(StringView Path, bool bAdoptPath) noexcept
+{
+    if (IsPlaying()) return {false, String("Stop Play before saving.")};
+    FinishEdit();
     FEditorSaveResult Result;
     if (!Scene)
     {
@@ -423,16 +500,9 @@ FEditorSaveResult FEditorSession::SaveActiveScene(StringView OverridePath) noexc
         return Result;
     }
 
+    // Allocate the new name before touching the destination. Publication after the atomic write cannot fail.
     String TargetPath;
-    if (!OverridePath.IsEmpty())
-    {
-        static_cast<void>(TargetPath.TryAssign(OverridePath));
-    }
-    else
-    {
-        static_cast<void>(TargetPath.TryAssign(ActiveScenePath.View()));
-    }
-    if (TargetPath.IsEmpty())
+    if (Path.IsEmpty() || !TargetPath.TryAssign(Path))
     {
         static_cast<void>(Result.Message.TryAssign("Active scene has no target file path."));
         LE_LOG(LogEditor, Error, "Scene save failed: {}", Result.Message.Data());
@@ -443,7 +513,7 @@ FEditorSaveResult FEditorSession::SaveActiveScene(StringView OverridePath) noexc
     String ValidationError;
     if (!ValidateBeforeSave(*Scene, Registry, ValidationError))
     {
-        Result.Message = std::move(ValidationError);
+        Result.Message = Move(ValidationError);
         LE_LOG(LogEditor, Error, "Scene save preflight rejected '{}': {}", TargetPath.Data(), Result.Message.Data());
         return Result;
     }
@@ -459,10 +529,19 @@ FEditorSaveResult FEditorSession::SaveActiveScene(StringView OverridePath) noexc
         return Result;
     }
 
-    bSceneDirty = false;
+    if (bAdoptPath)
+    {
+        ActiveScenePath.Swap(TargetPath);
+        DocumentKind = EEditorDocumentKind::Author;
+        CommandHistory.MarkSaved();
+    }
+    else if (TargetPath.View() == ActiveScenePath.View())
+    {
+        CommandHistory.MarkSaved();
+    }
     Result.bSuccess = true;
     static_cast<void>(Result.Message.TryAssign("Saved scene cleanly."));
-    LE_LOG(LogEditor, Info, "Saved scene '{}'.", TargetPath.Data());
+    LE_LOG(LogEditor, Info, "Saved scene '{}'.", bAdoptPath ? ActiveScenePath.Data() : TargetPath.Data());
     return Result;
 }
 
@@ -505,52 +584,18 @@ FEditorShaderPreviewStatus FEditorSession::GetShaderPreviewStatus() const noexce
     return ShaderPreview.GetStatus();
 }
 
-bool FEditorSession::TickWorld(const FWorldTickContext& Context) noexcept
-{
-    if (!Scene)
-    {
-        return false;
-    }
-    FWorld& World = Scene->GetWorld();
-    const EWorldTickResult Begin = World.BeginTick(Context);
-    if (Begin != EWorldTickResult::Success && Begin != EWorldTickResult::CompletedWithCommandFailures)
-    {
-        LE_LOG(LogEditor, Error, "Editor World could not begin tick: {}.", static_cast<uint32>(Begin));
-        return false;
-    }
-    const auto UpdateResult = Begin == EWorldTickResult::Success ? World.UpdateNativeGameplaySystems() : ENativeGameplayUpdateResult::InvalidState;
-    const auto End = World.EndTick();
-    if (UpdateResult != ENativeGameplayUpdateResult::Success || End != EWorldTickResult::Success)
-    {
-        LE_LOG(LogEditor, Error, "Editor World update failed: {} / {}.", static_cast<uint32>(UpdateResult), static_cast<uint32>(End));
-        return false;
-    }
-    return true;
-}
-
-bool FEditorSession::UpdateCameraNavigation(const FPlatformInputFrame& Input, double DeltaSeconds) noexcept
-{
-    return CameraNavigation.Update(Input, DeltaSeconds);
-}
-
-EWorldRenderSnapshotBuildResult FEditorSession::BuildRenderSnapshot(uint64 FrameIndex, uint32 ViewportWidth, uint32 ViewportHeight,
-                                                                    FWorldRenderSnapshot& OutSnapshot,
-                                                                    FWorldRenderSnapshotBuildReport* OutReport) const noexcept
-{
-    if (!Scene || !Assets)
-    {
-        return EWorldRenderSnapshotBuildResult::InvalidWorld;
-    }
-    FWorldRenderSnapshotBuildContext SnapshotContext;
-    SnapshotContext.FrameIndex = FrameIndex;
-    SnapshotContext.ViewportWidth = ViewportWidth;
-    SnapshotContext.ViewportHeight = ViewportHeight;
-    SnapshotContext.CameraOverride = {NavigationCameraId, CameraNavigation.GetCameraToWorld()};
-    return WorldRenderer.BuildSnapshot(Scene->GetWorld(), Assets->GetRegistry(), SnapshotContext, OutSnapshot, OutReport);
-}
-
 void FEditorSession::SelectEntity(FSceneEntityId Id) noexcept
 {
+    if (IsPlaying())
+    {
+        FEntity RuntimeEntity;
+        Play.Selection = Play.Scene->TryFindEntity(Id, RuntimeEntity) ? Id : FSceneEntityId{};
+        return;
+    }
+    if (Id != SelectedEntity)
+    {
+        FinishEdit();
+    }
     if (!Scene || !Id.IsValid())
     {
         SelectedEntity = {};
@@ -574,7 +619,9 @@ bool FEditorSession::CreateEmptyEntity(FSceneEntityId* OutId) noexcept
         return false;
     }
     FSceneEntityId NewId;
-    if (!FSceneEntityId::TryGenerate(NewId))
+    FEditorUndoCommand Cmd;
+    if (!FSceneEntityId::TryGenerate(NewId) ||
+        !PrepareEdit(Cmd, EEditorCommandKind::CreateEntity, NewId, EEditorEditMode::Single, "Create Entity"))
     {
         return false;
     }
@@ -588,16 +635,10 @@ bool FEditorSession::CreateEmptyEntity(FSceneEntityId* OutId) noexcept
         Scene->GetWorld().DestroyEntity(Entity);
         return false;
     }
+    Cmd.EntitySnapshot.Id = NewId;
+    Cmd.EntitySnapshot.bHasTransform = true;
+    RecordEdit(Move(Cmd), EEditorEditMode::Single);
     SelectedEntity = NewId;
-    bSceneDirty = true;
-    FEditorUndoCommand Cmd;
-    Cmd.Kind = EEditorCommandKind::CreateEntity;
-    static_cast<void>(Cmd.Description.TryAssign("Create Entity"));
-    Cmd.EntityId = NewId;
-    if (CaptureEntitySnapshot(NewId, Cmd.EntitySnapshot))
-    {
-        CommandHistory.Push(std::move(Cmd));
-    }
     if (OutId != nullptr)
     {
         *OutId = NewId;
@@ -622,26 +663,157 @@ bool FEditorSession::DeleteEntity(FSceneEntityId Id) noexcept
         LE_LOG(LogEditor, Warn, "Cannot delete entity {}: it is the only active camera in the scene.", Id.ToString().Data());
         return false;
     }
-    FEditorEntitySnapshot Snapshot;
-    const bool bCaptured = CaptureEntitySnapshot(Id, Snapshot);
-    if (!DestroyEntityWithoutHistory(Id))
+    FEditorUndoCommand Cmd;
+    if (!PrepareEdit(Cmd, EEditorCommandKind::DeleteEntity, Id, EEditorEditMode::Single, "Delete Entity") ||
+        !CaptureEntitySnapshot(Id, Cmd.EntitySnapshot) || !DestroyEntityWithoutHistory(Cmd.EntitySnapshot))
     {
         return false;
     }
-    if (bCaptured)
-    {
-        FEditorUndoCommand Cmd;
-        Cmd.Kind = EEditorCommandKind::DeleteEntity;
-        static_cast<void>(Cmd.Description.TryAssign("Delete Entity"));
-        Cmd.EntityId = Id;
-        Cmd.EntitySnapshot = std::move(Snapshot);
-        CommandHistory.Push(std::move(Cmd));
-    }
+    RecordEdit(Move(Cmd), EEditorEditMode::Single);
     LE_LOG(LogEditor, Info, "Deleted entity {}.", Id.ToString().Data());
     return true;
 }
 
-bool FEditorSession::SetEntityTransform(FSceneEntityId Id, const FTransform& Transform) noexcept
+bool FEditorSession::AddComponent(FSceneEntityId Id, EEditorComponentKind Kind) noexcept
+{
+    if (!Scene)
+    {
+        return false;
+    }
+    const FWorld& World = Scene->GetWorld();
+    FEditorUndoCommand Cmd;
+    Cmd.Kind = EEditorCommandKind::AddComponent;
+    Cmd.ComponentKind = Kind;
+    Cmd.EntityId = Id;
+    auto& Data = Cmd.EntitySnapshot;
+    switch (Kind)
+    {
+    case EEditorComponentKind::Camera:
+        Data.Camera.bActive = !HasOtherActive(World.GetCameraComponents());
+        return CommitComponentEdit(Cmd, "Add Camera");
+    case EEditorComponentKind::DirectionalLight:
+        Data.DirectionalLight.bActive = !HasOtherActive(World.GetDirectionalLightComponents());
+        Data.DirectionalLight.Direction = Math::Vector3f(-0.5f, -1.0f, -0.35f);
+        return CommitComponentEdit(Cmd, "Add Directional Light");
+    case EEditorComponentKind::SkyAtmosphere:
+        Data.SkyAtmosphere.bActive = !HasOtherActive(World.GetSkyAtmosphereComponents());
+        return CommitComponentEdit(Cmd, "Add Sky Atmosphere");
+    case EEditorComponentKind::SkyLight:
+        Data.SkyLight.bActive = !HasOtherActive(World.GetSkyLightComponents());
+        return CommitComponentEdit(Cmd, "Add Sky Light");
+    case EEditorComponentKind::Mesh:
+        return false; // Use SetMeshBinding with both asset IDs.
+    }
+    return false;
+}
+
+bool FEditorSession::ResolveMeshBinding(FAssetId MeshId, FAssetId MaterialId, FWorldMeshComponent& Binding,
+                                        FRenderFrameScheduler& Scheduler, String* Name) noexcept
+{
+    if (IsPlaying()) return false;
+    if (!Assets || !Assets->Catalog) return false;
+    FAssetCatalogEntry MeshEntry, MaterialEntry;
+    if (Assets->Catalog->Find(MeshId, MeshEntry) != EAssetLoadResult::Success ||
+        MeshEntry.Type != GetAssetTypeId<FMeshAsset>() ||
+        Assets->Catalog->Find(MaterialId, MaterialEntry) != EAssetLoadResult::Success ||
+        MaterialEntry.Type != GetAssetTypeId<FMaterialAsset>())
+    {
+        LE_LOG(LogEditor, Warn, "Choose a mesh and material from the mounted catalog.");
+        return false;
+    }
+    if (Name)
+    {
+        StringView Leaf = MeshEntry.Path;
+        auto Start = Leaf.Size();
+        while (Start && Leaf[Start - 1] != '/' && Leaf[Start - 1] != '\\') --Start;
+        Leaf = Leaf.Substr(Start, Leaf.Size() - Start);
+        if (!Name->TryAssign(IsValidSceneEntityName(Leaf) ? Leaf : StringView("Mesh"))) return false;
+    }
+    Scheduler.WaitForAllFrames();
+    FMaterialResolveContext MaterialContext{&Assets->Session, &Assets->Provider};
+    if (!ResolveMeshCallback(&Assets->Session, MeshId, Binding.Mesh) ||
+        !ResolveMaterialCallback(&MaterialContext, MaterialId, Binding.Material))
+    {
+        return false;
+    }
+    return true;
+}
+
+bool FEditorSession::PlaceMesh(FAssetId MeshId, FAssetId MaterialId, const Math::Vector3f& Position,
+                               FRenderFrameScheduler& Scheduler) noexcept
+{
+    if (!Scene || !Math::IsFinite(Position[0]) || !Math::IsFinite(Position[1]) || !Math::IsFinite(Position[2])) return false;
+    FEditorUndoCommand Cmd;
+    auto& Snapshot = Cmd.EntitySnapshot;
+    Snapshot.bHasTransform = true;
+    Snapshot.Transform.Translation = Position;
+    Snapshot.bHasMesh = true;
+    if (!ResolveMeshBinding(MeshId, MaterialId, Snapshot.Mesh, Scheduler, &Snapshot.Name) ||
+        !FSceneEntityId::TryGenerate(Snapshot.Id) ||
+        !PrepareEdit(Cmd, EEditorCommandKind::CreateEntity, Snapshot.Id, EEditorEditMode::Single, "Place Mesh")) return false;
+
+    const auto Previous = SelectedEntity;
+    FEntity Entity;
+    if (!RestoreEntitySnapshot(Snapshot, &Entity)) return false;
+    if (!ValidateRenderState())
+    {
+        Scene->GetWorld().DestroyEntity(Entity);
+        SelectedEntity = Previous;
+        return false;
+    }
+    RecordEdit(Move(Cmd), EEditorEditMode::Single);
+    static_cast<void>(FocusSelectedEntity());
+    return true;
+}
+
+bool FEditorSession::ApplyMaterial(FSceneEntityId Id, FAssetId MaterialId, FRenderFrameScheduler& Scheduler) noexcept
+{
+    FEditorMaterialView View;
+    if (!TryGetEntityMaterialView(Id, View) || !SetMeshBinding(Id, View.MeshId, MaterialId, Scheduler)) return false;
+    SelectEntity(Id);
+    return true;
+}
+
+bool FEditorSession::SetMeshBinding(FSceneEntityId Id, FAssetId MeshId, FAssetId MaterialId,
+                                     FRenderFrameScheduler& Scheduler) noexcept
+{
+    FEntity Entity;
+    if (!Scene || !Assets || !Scene->TryFindEntity(Id, Entity))
+    {
+        return false;
+    }
+    FWorld& World = Scene->GetWorld();
+    const auto* Existing = World.GetComponent(*World.GetMeshComponents(), Entity);
+    FEditorUndoCommand Cmd;
+    Cmd.EntityId = Id;
+    Cmd.ComponentKind = EEditorComponentKind::Mesh;
+    Cmd.Kind = Existing ? EEditorCommandKind::ReplaceMesh : EEditorCommandKind::AddComponent;
+    auto& Binding = Existing ? Cmd.ReplacementMesh : Cmd.EntitySnapshot.Mesh;
+    if (Existing)
+    {
+        Cmd.EntitySnapshot.Mesh = *Existing;
+        Binding = *Existing;
+    }
+    if (!ResolveMeshBinding(MeshId, MaterialId, Binding, Scheduler)) return false;
+    if (Existing && !(Existing->Material == Binding.Material)) Binding.MaterialOverrides = {};
+    if (Existing && Existing->Mesh == Binding.Mesh && Existing->Material == Binding.Material)
+    {
+        return true;
+    }
+    const bool bFrameFirstMesh = Id == SelectedEntity && World.GetMeshComponents()->GetEntities().IsEmpty();
+    if (!CommitComponentEdit(Cmd, Existing ? "Replace Mesh Binding" : "Add Mesh"))
+    {
+        return false;
+    }
+    // Imported assets can be much larger than the initial view. Only move the editor camera.
+    if (bFrameFirstMesh)
+    {
+        static_cast<void>(FocusSelectedEntity());
+    }
+    return true;
+}
+
+bool FEditorSession::SetEntityTransform(FSceneEntityId Id, const FTransform& Transform, FEditorEdit Edit) noexcept
 {
     if (!Scene || !Id.IsValid() || !IsFiniteTransform(Transform))
     {
@@ -652,25 +824,41 @@ bool FEditorSession::SetEntityTransform(FSceneEntityId Id, const FTransform& Tra
     {
         return false;
     }
-    const ETransformUpdateResult Result = Scene->GetWorld().SetLocalTransform(Entity, Transform);
+    FWorld& World = Scene->GetWorld();
+    FEditorUndoCommand Cmd;
+    if (!World.TryGetLocalTransform(Entity, Cmd.BeforeTransform) ||
+        !PrepareEdit(Cmd, EEditorCommandKind::Transform, Id, Edit, "Edit Transform"))
+    {
+        return false;
+    }
+    const ETransformUpdateResult Result = World.SetLocalTransform(Entity, Transform);
     if (Result == ETransformUpdateResult::Updated)
     {
-        bSceneDirty = true;
+        // World canonicalizes the transform before publishing it.
+        World.TryGetLocalTransform(Entity, Cmd.AfterTransform);
+        const bool bCameraMoved = AffectsPrimaryCamera(Entity);
+        if (NavigationCameraId.IsValid() && (bCameraMoved || !(Cmd.BeforeTransform.Scale == Cmd.AfterTransform.Scale)) &&
+            !ValidateRenderState(bCameraMoved))
+        {
+            World.SetLocalTransform(Entity, Cmd.BeforeTransform);
+            return false;
+        }
+        RecordEdit(Move(Cmd), Edit.Mode);
         return true;
     }
     return Result == ETransformUpdateResult::Unchanged;
 }
 
-bool FEditorSession::SetEntityDirectionalLight(FSceneEntityId Id, const FWorldDirectionalLightComponent& Light) noexcept
+bool FEditorSession::SetEntityDirectionalLight(FSceneEntityId Id, const FWorldDirectionalLightComponent& Light, FEditorEdit Edit) noexcept
 {
     if (!Scene || !Id.IsValid())
     {
         return false;
     }
-    if (!IsFiniteVec3(Light.Direction) || !IsFiniteVec3(Light.Color) || !Math::IsFinite(Light.Intensity) ||
-        Light.Intensity < 0.0f || Light.Direction.LengthSquared() <= 1e-8f ||
-        Light.Color.Values[0] < 0.0f || Light.Color.Values[1] < 0.0f || Light.Color.Values[2] < 0.0f)
+    const auto Error = ValidateDirectionalLightParameters(Light.Direction, Light.Color, Light.Intensity);
+    if (Error != EDirectionalLightParameterError::None)
     {
+        LE_LOG(LogEditor, Warn, "Invalid directional light. Use a nonzero direction, RGB in [0, 1] and intensity in [0, {}].", MaxDirectionalLightIntensity);
         return false;
     }
     FEntity Entity;
@@ -688,19 +876,38 @@ bool FEditorSession::SetEntityDirectionalLight(FSceneEntityId Id, const FWorldDi
     {
         return false;
     }
+    if (Light.bActive && HasOtherActive(Storage, Entity))
+    {
+        LE_LOG(LogEditor, Warn, "Cannot activate a second directional light. Disable the active one first.");
+        return false;
+    }
+    FEditorUndoCommand Cmd;
+    if (!PrepareEdit(Cmd, EEditorCommandKind::DirectionalLight, Id, Edit, "Edit Directional Light"))
+    {
+        return false;
+    }
+    Cmd.BeforeLight = *Existing;
     *Existing = Light;
-    bSceneDirty = true;
+    if (Existing->bActive && !Cmd.BeforeLight.bActive && !ValidateRenderState())
+    {
+        *Existing = Cmd.BeforeLight;
+        return false;
+    }
+    Cmd.AfterLight = *Existing;
+    RecordEdit(Move(Cmd), Edit.Mode);
     return true;
 }
 
-bool FEditorSession::SetEntityCamera(FSceneEntityId Id, const FWorldCameraComponent& Camera) noexcept
+bool FEditorSession::SetEntityCamera(FSceneEntityId Id, const FWorldCameraComponent& Camera, FEditorEdit Edit) noexcept
 {
     if (!Scene || !Id.IsValid())
     {
         return false;
     }
-    if (!Math::IsFinite(Camera.VerticalFieldOfViewRadians) || Camera.VerticalFieldOfViewRadians < 0.05f ||
-        Camera.VerticalFieldOfViewRadians > 3.05f ||
+    // An authored camera outside the Inspector slider range must still be undoable.
+    constexpr float Pi = 3.14159265f;
+    if (!Math::IsFinite(Camera.VerticalFieldOfViewRadians) || Camera.VerticalFieldOfViewRadians <= 0.0f ||
+        Camera.VerticalFieldOfViewRadians >= Pi ||
         !Math::IsFinite(Camera.NearPlane) || Camera.NearPlane <= 0.0f ||
         !Math::IsFinite(Camera.FarPlane) || Camera.FarPlane <= Camera.NearPlane)
     {
@@ -726,12 +933,24 @@ bool FEditorSession::SetEntityCamera(FSceneEntityId Id, const FWorldCameraCompon
         LE_LOG(LogEditor, Warn, "Cannot deactivate the last active camera in the scene.");
         return false;
     }
+    FEditorUndoCommand Cmd;
+    if (!PrepareEdit(Cmd, EEditorCommandKind::Camera, Id, Edit, "Edit Camera"))
+    {
+        return false;
+    }
+    Cmd.BeforeCamera = *Existing;
     *Existing = Camera;
-    bSceneDirty = true;
+    if ((Camera.bActive || Cmd.BeforeCamera.bActive) && !ValidateRenderState())
+    {
+        *Existing = Cmd.BeforeCamera;
+        return false;
+    }
+    Cmd.AfterCamera = *Existing;
+    RecordEdit(Move(Cmd), Edit.Mode);
     return true;
 }
 
-bool FEditorSession::SetEntitySkyAtmosphere(FSceneEntityId Id, const FWorldSkyAtmosphereComponent& Atmosphere) noexcept
+bool FEditorSession::SetEntitySkyAtmosphere(FSceneEntityId Id, const FWorldSkyAtmosphereComponent& Atmosphere, FEditorEdit Edit) noexcept
 {
     if (!Scene || !Id.IsValid() ||
         ValidateSkyAtmosphereParameters(Atmosphere.RayleighScattering, Atmosphere.MieScattering, Atmosphere.GroundAlbedo,
@@ -756,25 +975,24 @@ bool FEditorSession::SetEntitySkyAtmosphere(FSceneEntityId Id, const FWorldSkyAt
     {
         return false;
     }
-    if (Atmosphere.bActive)
+    if (Atmosphere.bActive && HasOtherActive(Storage, Entity))
     {
-        const auto Entities = Storage->GetEntities();
-        const auto Comps = Storage->GetComponents();
-        for (std::size_t Index = 0; Index < Comps.Size(); ++Index)
-        {
-            if (Entities[Index] != Entity && World.IsAlive(Entities[Index]) && Comps[Index].bActive)
-            {
-                LE_LOG(LogEditor, Warn, "Cannot activate SkyAtmosphere: another SkyAtmosphere is already active in the scene.");
-                return false;
-            }
-        }
+        LE_LOG(LogEditor, Warn, "Cannot activate SkyAtmosphere: another SkyAtmosphere is already active in the scene.");
+        return false;
     }
+    FEditorUndoCommand Cmd;
+    if (!PrepareEdit(Cmd, EEditorCommandKind::SkyAtmosphere, Id, Edit, "Edit Sky Atmosphere"))
+    {
+        return false;
+    }
+    Cmd.BeforeSkyAtmosphere = *Existing;
     *Existing = Atmosphere;
-    bSceneDirty = true;
+    Cmd.AfterSkyAtmosphere = *Existing;
+    RecordEdit(Move(Cmd), Edit.Mode);
     return true;
 }
 
-bool FEditorSession::SetEntitySkyLight(FSceneEntityId Id, const FWorldSkyLightComponent& SkyLight) noexcept
+bool FEditorSession::SetEntitySkyLight(FSceneEntityId Id, const FWorldSkyLightComponent& SkyLight, FEditorEdit Edit) noexcept
 {
     if (!Scene || !Id.IsValid() ||
         ValidateSkyLightParameters(SkyLight.SourceMode, SkyLight.TintColor, SkyLight.Intensity,
@@ -798,42 +1016,47 @@ bool FEditorSession::SetEntitySkyLight(FSceneEntityId Id, const FWorldSkyLightCo
     {
         return false;
     }
-    if (SkyLight.bActive)
+    if (SkyLight.bActive && HasOtherActive(Storage, Entity))
     {
-        const auto Entities = Storage->GetEntities();
-        const auto Comps = Storage->GetComponents();
-        for (std::size_t Index = 0; Index < Comps.Size(); ++Index)
-        {
-            if (Entities[Index] != Entity && World.IsAlive(Entities[Index]) && Comps[Index].bActive)
-            {
-                LE_LOG(LogEditor, Warn, "Cannot activate SkyLight: another SkyLight is already active in the scene.");
-                return false;
-            }
-        }
+        LE_LOG(LogEditor, Warn, "Cannot activate SkyLight: another SkyLight is already active in the scene.");
+        return false;
     }
+    FEditorUndoCommand Cmd;
+    if (!PrepareEdit(Cmd, EEditorCommandKind::SkyLight, Id, Edit, "Edit Sky Light"))
+    {
+        return false;
+    }
+    Cmd.BeforeSkyLight = *Existing;
     *Existing = SkyLight;
-    bSceneDirty = true;
+    if (Existing->bActive && !Cmd.BeforeSkyLight.bActive && !ValidateRenderState())
+    {
+        *Existing = Cmd.BeforeSkyLight;
+        return false;
+    }
+    Cmd.AfterSkyLight = *Existing;
+    RecordEdit(Move(Cmd), Edit.Mode);
     return true;
 }
 
 bool FEditorSession::TryGetEntityMaterialView(FSceneEntityId Id, FEditorMaterialView& OutView) const noexcept
 {
     OutView = {};
-    if (!Scene || !Assets || !Id.IsValid())
+    const FScene* Active = GetScene();
+    if (!Active || !Assets || !Id.IsValid())
     {
         return false;
     }
     FEntity Entity;
-    if (!Scene->TryFindEntity(Id, Entity))
+    if (!Active->TryFindEntity(Id, Entity))
     {
         return false;
     }
-    const auto* Meshes = Scene->GetWorld().GetMeshComponents();
+    const auto* Meshes = Active->GetWorld().GetMeshComponents();
     if (Meshes == nullptr)
     {
         return false;
     }
-    const FWorldMeshComponent* MeshComp = Scene->GetWorld().GetComponent(*Meshes, Entity);
+    const FWorldMeshComponent* MeshComp = Active->GetWorld().GetComponent(*Meshes, Entity);
     if (MeshComp == nullptr)
     {
         return false;
@@ -846,306 +1069,163 @@ bool FEditorSession::TryGetEntityMaterialView(FSceneEntityId Id, FEditorMaterial
     {
         return false;
     }
-    OutView.CurrentFactors = Material->PBRFactors;
-    OutView.DefaultFactors = Material->DefaultPBRFactors;
+    OutView.Overrides = MeshComp->MaterialOverrides;
+    OutView.CurrentFactors = OutView.Overrides.Resolve(Material->PBRFactors);
+    OutView.DefaultFactors = Material->PBRFactors;
     OutView.bHasNormalTexture = Material->bHasNormalTexture;
     OutView.bHasColorTexture = Material->HasColorTexture();
     OutView.bValid = true;
     return true;
 }
 
-bool FEditorSession::UpdateEntityMaterialPBRFactors(FSceneEntityId Id, const FMaterialPBRFactors& Factors, FRenderFrameScheduler* Scheduler) noexcept
-{
-    if (!Scene || !Assets || !Id.IsValid())
-    {
-        return false;
-    }
-    FEntity Entity;
-    if (!Scene->TryFindEntity(Id, Entity))
-    {
-        return false;
-    }
-    const auto* Meshes = Scene->GetWorld().GetMeshComponents();
-    if (Meshes == nullptr)
-    {
-        return false;
-    }
-    const FWorldMeshComponent* MeshComp = Scene->GetWorld().GetComponent(*Meshes, Entity);
-    if (MeshComp == nullptr)
-    {
-        return false;
-    }
-    const FMaterialAsset* ConstMaterial = nullptr;
-    if (Assets->GetRegistry().Resolve(MeshComp->Material, ConstMaterial) != EAssetResolveResult::Success || ConstMaterial == nullptr)
-    {
-        return false;
-    }
-    if (Scheduler != nullptr)
-    {
-        Scheduler->WaitForAllFrames();
-    }
-    // Assets is exclusively owned by FEditorSession and the underlying FMaterialAsset
-    // created by FRenderAssetProvider is mutable at a safe frame boundary.
-    auto* MutableMaterial = const_cast<FMaterialAsset*>(ConstMaterial);
-    return FRenderAssetProvider::UpdateMaterialPBRFactors(*MutableMaterial, Factors);
-}
-
-bool FEditorSession::ResetEntityMaterialPBRFactors(FSceneEntityId Id, FRenderFrameScheduler* Scheduler) noexcept
+bool FEditorSession::UpdateEntityMaterialPBRFactors(FSceneEntityId Id, const FMaterialPBRFactors& Factors,
+                                                     FRenderFrameScheduler*, FEditorEdit Edit, uint8 Fields) noexcept
 {
     FEditorMaterialView View;
-    if (!TryGetEntityMaterialView(Id, View) || !View.bValid)
-    {
-        return false;
-    }
-    const FMaterialPBRFactors Before = View.CurrentFactors;
-    if (!UpdateEntityMaterialPBRFactors(Id, View.DefaultFactors, Scheduler))
-    {
-        return false;
-    }
-    RecordMaterialPBRChange(Id, Before, View.DefaultFactors, "Reset Material PBR");
+    const FMaterialOverrides Patch{Fields, Factors};
+    if (!Patch.IsValid() || !TryGetEntityMaterialView(Id, View)) return false;
+    auto Result = FMaterialOverrides::Difference(View.DefaultFactors, Patch.Resolve(View.CurrentFactors));
+    // An asset refresh can make an explicit value equal to its new default.
+    // Only the edited fields may lose their override in that case.
+    Result.Mask |= View.Overrides.Mask & ~Fields;
+    return SetMaterialOverrides(Id, Result, Edit);
+}
+
+bool FEditorSession::SetMaterialOverrides(FSceneEntityId Id, const FMaterialOverrides& Overrides, FEditorEdit Edit) noexcept
+{
+    FEntity Entity;
+    if (!Scene || !Assets || !Overrides.IsValid() || !Scene->TryFindEntity(Id, Entity)) return false;
+    auto& World = Scene->GetWorld();
+    auto* Mesh = World.GetComponent(*World.GetMeshComponents(), Entity);
+    if (!Mesh) return false;
+    FEditorUndoCommand Cmd;
+    if (!PrepareEdit(Cmd, EEditorCommandKind::MaterialPBR, Id, Edit, "Edit Material Instance")) return false;
+    Cmd.BeforePBR = Mesh->MaterialOverrides;
+    Cmd.AfterPBR = Overrides;
+    Mesh->MaterialOverrides = Overrides;
+    RecordEdit(Move(Cmd), Edit.Mode);
     return true;
 }
 
-void FEditorSession::RecordTransformChange(const FSceneEntityId Id, const FTransform& Before, const FTransform& After,
-                                           const StringView Description) noexcept
+bool FEditorSession::ResetEntityMaterialPBRFactors(FSceneEntityId Id, FRenderFrameScheduler*) noexcept
 {
-    if (!Id.IsValid() || Before == After)
-    {
-        return;
-    }
-    FEditorUndoCommand Cmd;
-    Cmd.Kind = EEditorCommandKind::Transform;
-    static_cast<void>(Cmd.Description.TryAssign(Description));
-    Cmd.EntityId = Id;
-    Cmd.BeforeTransform = Before;
-    Cmd.AfterTransform = After;
-    CommandHistory.Push(std::move(Cmd));
+    return SetMaterialOverrides(Id, {});
 }
 
-void FEditorSession::RecordDirectionalLightChange(const FSceneEntityId Id, const FWorldDirectionalLightComponent& Before,
-                                                  const FWorldDirectionalLightComponent& After) noexcept
+bool FEditorSession::PrepareEdit(FEditorUndoCommand& Cmd, EEditorCommandKind Kind, FSceneEntityId Id,
+                                 FEditorEdit Edit, StringView Description) noexcept
 {
-    if (!Id.IsValid())
-    {
-        return;
-    }
-    if (Before.Direction == After.Direction && Before.Color == After.Color &&
-        Before.Intensity == After.Intensity && Before.bActive == After.bActive)
-    {
-        return;
-    }
-    FEditorUndoCommand Cmd;
-    Cmd.Kind = EEditorCommandKind::DirectionalLight;
-    static_cast<void>(Cmd.Description.TryAssign("Edit Directional Light"));
+    if (IsPlaying()) return false;
+    Cmd.Kind = Kind;
     Cmd.EntityId = Id;
-    Cmd.BeforeLight = Before;
-    Cmd.AfterLight = After;
-    CommandHistory.Push(std::move(Cmd));
+    Cmd.Property = Edit.Property;
+    if (bReplaying) return true;
+    if (!CommandHistory.TryPrepare(Kind, Id, Edit) || !Cmd.Description.TryAssign(Description)) return false;
+    return Edit.Label.IsEmpty() || (Cmd.Description.TryAppend(" / ") && Cmd.Description.TryAppend(Edit.Label));
 }
 
-void FEditorSession::RecordCameraChange(const FSceneEntityId Id, const FWorldCameraComponent& Before,
-                                        const FWorldCameraComponent& After) noexcept
+void FEditorSession::RecordEdit(FEditorUndoCommand&& Cmd, EEditorEditMode Mode) noexcept
 {
-    if (!Id.IsValid())
+    if (!bReplaying)
     {
-        return;
+        CommandHistory.Record(Move(Cmd), Mode);
     }
-    if (Before.VerticalFieldOfViewRadians == After.VerticalFieldOfViewRadians &&
-        Before.NearPlane == After.NearPlane && Before.FarPlane == After.FarPlane &&
-        Before.Priority == After.Priority && Before.bActive == After.bActive)
-    {
-        return;
-    }
-    FEditorUndoCommand Cmd;
-    Cmd.Kind = EEditorCommandKind::Camera;
-    static_cast<void>(Cmd.Description.TryAssign("Edit Camera"));
-    Cmd.EntityId = Id;
-    Cmd.BeforeCamera = Before;
-    Cmd.AfterCamera = After;
-    CommandHistory.Push(std::move(Cmd));
-}
-
-void FEditorSession::RecordSkyAtmosphereChange(const FSceneEntityId Id, const FWorldSkyAtmosphereComponent& Before,
-                                               const FWorldSkyAtmosphereComponent& After) noexcept
-{
-    if (!Id.IsValid())
-    {
-        return;
-    }
-    if (Before.RayleighScattering == After.RayleighScattering &&
-        Before.MieScattering == After.MieScattering &&
-        Before.GroundAlbedo == After.GroundAlbedo &&
-        Before.MieAnisotropy == After.MieAnisotropy &&
-        Before.AtmosphereHeightKm == After.AtmosphereHeightKm &&
-        Before.SunDiscIntensity == After.SunDiscIntensity &&
-        Before.SkyLuminanceFactor == After.SkyLuminanceFactor &&
-        Before.bActive == After.bActive)
-    {
-        return;
-    }
-    FEditorUndoCommand Cmd;
-    Cmd.Kind = EEditorCommandKind::SkyAtmosphere;
-    static_cast<void>(Cmd.Description.TryAssign("Edit Sky Atmosphere"));
-    Cmd.EntityId = Id;
-    Cmd.BeforeSkyAtmosphere = Before;
-    Cmd.AfterSkyAtmosphere = After;
-    CommandHistory.Push(std::move(Cmd));
-}
-
-void FEditorSession::RecordSkyLightChange(const FSceneEntityId Id, const FWorldSkyLightComponent& Before,
-                                          const FWorldSkyLightComponent& After) noexcept
-{
-    if (!Id.IsValid())
-    {
-        return;
-    }
-    if (Before.SourceMode == After.SourceMode &&
-        Before.TintColor == After.TintColor &&
-        Before.Intensity == After.Intensity &&
-        Before.LowerHemisphereLuminance == After.LowerHemisphereLuminance &&
-        Before.bActive == After.bActive)
-    {
-        return;
-    }
-    FEditorUndoCommand Cmd;
-    Cmd.Kind = EEditorCommandKind::SkyLight;
-    static_cast<void>(Cmd.Description.TryAssign("Edit Sky Light"));
-    Cmd.EntityId = Id;
-    Cmd.BeforeSkyLight = Before;
-    Cmd.AfterSkyLight = After;
-    CommandHistory.Push(std::move(Cmd));
-}
-
-void FEditorSession::RecordMaterialPBRChange(const FSceneEntityId Id, const FMaterialPBRFactors& Before,
-                                             const FMaterialPBRFactors& After, const StringView Description) noexcept
-{
-    if (!Id.IsValid())
-    {
-        return;
-    }
-    if (Before.BaseColor == After.BaseColor && Before.MetallicFactor == After.MetallicFactor &&
-        Before.RoughnessFactor == After.RoughnessFactor && Before.NormalScale == After.NormalScale &&
-        Before.OcclusionStrength == After.OcclusionStrength && Before.EmissiveFactor == After.EmissiveFactor)
-    {
-        return;
-    }
-    FEditorUndoCommand Cmd;
-    Cmd.Kind = EEditorCommandKind::MaterialPBR;
-    static_cast<void>(Cmd.Description.TryAssign(Description));
-    Cmd.EntityId = Id;
-    Cmd.BeforePBR = Before;
-    Cmd.AfterPBR = After;
-    CommandHistory.Push(std::move(Cmd));
 }
 
 bool FEditorSession::Undo(FRenderFrameScheduler* Scheduler) noexcept
 {
-    if (!Scene)
-    {
-        return false;
-    }
-    ViewportInteraction.CancelDrag();
-    const FEditorUndoCommand* const Cmd = CommandHistory.StepUndo();
-    if (Cmd == nullptr)
-    {
-        return false;
-    }
-    bool bApplied = false;
-    switch (Cmd->Kind)
-    {
-    case EEditorCommandKind::Transform:
-        bApplied = SetEntityTransform(Cmd->EntityId, Cmd->BeforeTransform);
-        if (bApplied) SelectEntity(Cmd->EntityId);
-        break;
-    case EEditorCommandKind::DirectionalLight:
-        bApplied = SetEntityDirectionalLight(Cmd->EntityId, Cmd->BeforeLight);
-        if (bApplied) SelectEntity(Cmd->EntityId);
-        break;
-    case EEditorCommandKind::Camera:
-        bApplied = SetEntityCamera(Cmd->EntityId, Cmd->BeforeCamera);
-        if (bApplied) SelectEntity(Cmd->EntityId);
-        break;
-    case EEditorCommandKind::CreateEntity:
-        bApplied = DestroyEntityWithoutHistory(Cmd->EntityId);
-        break;
-    case EEditorCommandKind::DeleteEntity:
-        bApplied = RestoreEntitySnapshot(Cmd->EntitySnapshot);
-        break;
-    case EEditorCommandKind::MaterialPBR:
-        bApplied = UpdateEntityMaterialPBRFactors(Cmd->EntityId, Cmd->BeforePBR, Scheduler);
-        if (bApplied) SelectEntity(Cmd->EntityId);
-        break;
-    case EEditorCommandKind::SkyAtmosphere:
-        bApplied = SetEntitySkyAtmosphere(Cmd->EntityId, Cmd->BeforeSkyAtmosphere);
-        if (bApplied) SelectEntity(Cmd->EntityId);
-        break;
-    case EEditorCommandKind::SkyLight:
-        bApplied = SetEntitySkyLight(Cmd->EntityId, Cmd->BeforeSkyLight);
-        if (bApplied) SelectEntity(Cmd->EntityId);
-        break;
-    }
-    if (bApplied)
-    {
-        LE_LOG(LogEditor, Info, "Undo: {}", Cmd->Description.Data());
-    }
-    return bApplied;
+    return Replay(true, Scheduler);
 }
 
 bool FEditorSession::Redo(FRenderFrameScheduler* Scheduler) noexcept
 {
+    return Replay(false, Scheduler);
+}
+
+bool FEditorSession::Replay(bool bUndo, FRenderFrameScheduler*) noexcept
+{
+    if (IsPlaying()) return false;
     if (!Scene)
     {
         return false;
     }
+    FinishEdit();
     ViewportInteraction.CancelDrag();
-    const FEditorUndoCommand* const Cmd = CommandHistory.StepRedo();
+    const FEditorUndoCommand* const Cmd = bUndo ? CommandHistory.PeekUndo() : CommandHistory.PeekRedo();
     if (Cmd == nullptr)
     {
         return false;
     }
+
+    bReplaying = true;
     bool bApplied = false;
     switch (Cmd->Kind)
     {
     case EEditorCommandKind::Transform:
-        bApplied = SetEntityTransform(Cmd->EntityId, Cmd->AfterTransform);
-        if (bApplied) SelectEntity(Cmd->EntityId);
+        bApplied = SetEntityTransform(Cmd->EntityId, bUndo ? Cmd->BeforeTransform : Cmd->AfterTransform);
         break;
     case EEditorCommandKind::DirectionalLight:
-        bApplied = SetEntityDirectionalLight(Cmd->EntityId, Cmd->AfterLight);
-        if (bApplied) SelectEntity(Cmd->EntityId);
+        bApplied = SetEntityDirectionalLight(Cmd->EntityId, bUndo ? Cmd->BeforeLight : Cmd->AfterLight);
         break;
     case EEditorCommandKind::Camera:
-        bApplied = SetEntityCamera(Cmd->EntityId, Cmd->AfterCamera);
-        if (bApplied) SelectEntity(Cmd->EntityId);
-        break;
-    case EEditorCommandKind::CreateEntity:
-        bApplied = RestoreEntitySnapshot(Cmd->EntitySnapshot);
-        break;
-    case EEditorCommandKind::DeleteEntity:
-        bApplied = DestroyEntityWithoutHistory(Cmd->EntityId);
-        break;
-    case EEditorCommandKind::MaterialPBR:
-        bApplied = UpdateEntityMaterialPBRFactors(Cmd->EntityId, Cmd->AfterPBR, Scheduler);
-        if (bApplied) SelectEntity(Cmd->EntityId);
+        bApplied = SetEntityCamera(Cmd->EntityId, bUndo ? Cmd->BeforeCamera : Cmd->AfterCamera);
         break;
     case EEditorCommandKind::SkyAtmosphere:
-        bApplied = SetEntitySkyAtmosphere(Cmd->EntityId, Cmd->AfterSkyAtmosphere);
-        if (bApplied) SelectEntity(Cmd->EntityId);
+        bApplied = SetEntitySkyAtmosphere(Cmd->EntityId, bUndo ? Cmd->BeforeSkyAtmosphere : Cmd->AfterSkyAtmosphere);
         break;
     case EEditorCommandKind::SkyLight:
-        bApplied = SetEntitySkyLight(Cmd->EntityId, Cmd->AfterSkyLight);
-        if (bApplied) SelectEntity(Cmd->EntityId);
+        bApplied = SetEntitySkyLight(Cmd->EntityId, bUndo ? Cmd->BeforeSkyLight : Cmd->AfterSkyLight);
+        break;
+    case EEditorCommandKind::MaterialPBR:
+        bApplied = SetMaterialOverrides(Cmd->EntityId, bUndo ? Cmd->BeforePBR : Cmd->AfterPBR);
+        break;
+    case EEditorCommandKind::AddComponent:
+    case EEditorCommandKind::RemoveComponent:
+    case EEditorCommandKind::ReplaceMesh:
+        bApplied = ApplyComponentEdit(*Cmd, bUndo);
+        break;
+    case EEditorCommandKind::RenameEntity:
+        bApplied = RenameEntity(Cmd->EntityId, (bUndo ? Cmd->BeforeName : Cmd->AfterName).View());
+        break;
+    case EEditorCommandKind::ReparentEntity:
+        bApplied = ApplyParentEdit(*Cmd, bUndo);
+        break;
+    case EEditorCommandKind::DuplicateSubtree:
+        bApplied = ApplyCopies(*Cmd, bUndo);
+        break;
+    case EEditorCommandKind::CreateEntity:
+    case EEditorCommandKind::DeleteEntity:
+        bApplied = (bUndo == (Cmd->Kind == EEditorCommandKind::DeleteEntity))
+                       ? RestoreEntitySnapshot(Cmd->EntitySnapshot)
+                       : DestroyEntityWithoutHistory(Cmd->EntitySnapshot);
         break;
     }
-    if (bApplied)
+    bReplaying = false;
+    if (!bApplied)
     {
-        LE_LOG(LogEditor, Info, "Redo: {}", Cmd->Description.Data());
+        LE_LOG(LogEditor, Warn, "Could not {} '{}'.", bUndo ? "undo" : "redo", Cmd->Description.Data());
+        return false;
     }
-    return bApplied;
+    if (bUndo)
+    {
+        CommandHistory.CommitUndo();
+    }
+    else
+    {
+        CommandHistory.CommitRedo();
+    }
+    if (Cmd->Kind != EEditorCommandKind::CreateEntity && Cmd->Kind != EEditorCommandKind::DeleteEntity &&
+        Cmd->Kind != EEditorCommandKind::DuplicateSubtree)
+    {
+        SelectEntity(Cmd->EntityId);
+    }
+    LE_LOG(LogEditor, Info, "{}: {}", bUndo ? "Undo" : "Redo", Cmd->Description.Data());
+    return true;
 }
 
 bool FEditorSession::FocusSelectedEntity() noexcept
 {
+    if (IsPlaying()) return false;
     if (!Scene || !SelectedEntity.IsValid())
     {
         return false;
@@ -1165,14 +1245,16 @@ bool FEditorSession::FocusSelectedEntity() noexcept
 bool FEditorSession::BuildViewportCameraState(const uint32 ViewportWidth, const uint32 ViewportHeight,
                                               FEditorViewportCameraState& OutCamera) const noexcept
 {
-    if (!Scene || ViewportWidth == 0 || ViewportHeight == 0)
+    const auto* Active = GetScene();
+    const auto PrimaryId = IsPlaying() ? Play.CameraEntity : NavigationSceneCameraId;
+    if (!Active || ViewportWidth == 0 || ViewportHeight == 0)
     {
         return false;
     }
     float VerticalFov = 1.0471975512f;
     float NearPlane = 0.1f;
     float FarPlane = 1000.0f;
-    if (const auto* Cameras = Scene->GetWorld().GetCameraComponents())
+    if (const auto* Cameras = Active->GetWorld().GetCameraComponents())
     {
         const auto Entities = Cameras->GetEntities();
         const auto Comps = Cameras->GetComponents();
@@ -1180,22 +1262,28 @@ bool FEditorSession::BuildViewportCameraState(const uint32 ViewportWidth, const 
         int32 BestPriority = -2147483647 - 1;
         for (std::size_t Index = 0; Index < Comps.Size(); ++Index)
         {
-            if (!Scene->GetWorld().IsAlive(Entities[Index]) || !Comps[Index].bActive)
+            if (!Active->GetWorld().IsAlive(Entities[Index]) || !Comps[Index].bActive)
             {
                 continue;
             }
-            if (!bFound || Comps[Index].Priority > BestPriority)
+            FSceneEntityId CameraId;
+            const bool bPrimary = Active->TryGetEntityId(Entities[Index], CameraId) && CameraId == PrimaryId;
+            if (bPrimary || !bFound || Comps[Index].Priority > BestPriority)
             {
                 bFound = true;
                 BestPriority = Comps[Index].Priority;
                 VerticalFov = Comps[Index].VerticalFieldOfViewRadians;
                 NearPlane = Comps[Index].NearPlane;
                 FarPlane = Comps[Index].FarPlane;
+                if (bPrimary)
+                {
+                    break;
+                }
             }
         }
     }
 
-    const Math::Matrix4f& CamToWorld = CameraNavigation.GetCameraToWorld();
+    const Math::Matrix4f& CamToWorld = GetCameraNavigation().GetCameraToWorld();
     const Math::Vector3f Right(CamToWorld(0, 0), CamToWorld(1, 0), CamToWorld(2, 0));
     const Math::Vector3f Up(CamToWorld(0, 1), CamToWorld(1, 1), CamToWorld(2, 1));
     const Math::Vector3f Back(CamToWorld(0, 2), CamToWorld(1, 2), CamToWorld(2, 2));
@@ -1261,7 +1349,7 @@ void FEditorSession::CollectCatalogItems(Array<FEditorCatalogItem>& OutItems) co
         Item.Type = Entry.Type;
         if (Item.Path.TryAssign(Entry.Path))
         {
-            static_cast<void>(OutItems.TryPushBack(std::move(Item)));
+            static_cast<void>(OutItems.TryPushBack(Move(Item)));
         }
     }
 }
@@ -1307,7 +1395,7 @@ bool FEditorSession::InitializePublishedContent(StringView PublicationRoot, Stri
         LogEditorContentRefresh("rejected", CatalogError, Generation.Id);
         return false;
     }
-    const auto Result = PublishScene(ScenePath.View(), Catalog, Scheduler, Renderer, false);
+    const auto Result = PublishScene(EEditorDocumentKind::Author, ScenePath.View(), Catalog, Scheduler, Renderer);
     if (Result.Error != nullptr)
     {
         LogEditorContentRefresh("rejected", Result.Error, Generation.Id);
@@ -1331,32 +1419,36 @@ bool FEditorSession::ReadPublishedGeneration(StringView PublicationRoot, FEditor
     return false;
 }
 
-FEditorSession::FScenePublicationResult FEditorSession::PublishScene(StringView Path, const SharedPtr<FAssetCatalog>& Catalog,
+FEditorSession::FScenePublicationResult FEditorSession::PublishScene(EEditorDocumentKind Kind, StringView Path, SharedPtr<FAssetCatalog> Catalog,
                                                                      FRenderFrameScheduler& Scheduler, FSceneRenderer& Renderer,
                                                                      bool bPreserveNavigation) noexcept
 {
+    if (IsPlaying()) return {"play_in_progress"};
     String CandidatePath;
     if (!CandidatePath.TryAssign(Path))
     {
         LE_LOG(LogEditor, Error, "Could not store the candidate scene path.");
         return {"scene_allocation_failed"};
     }
-    auto CandidateAssets = TryMakeUnique<FSceneAssets>(Catalog);
+    UniquePtr<FSceneAssets> CandidateAssets;
+    if (Catalog)
+    {
+        CandidateAssets = TryMakeUnique<FSceneAssets>(Catalog);
+    }
     UniquePtr<FScene> Candidate;
     FSceneOperationDiagnostic Diagnostic;
-    const char* const PrintablePath = CandidatePath.Data();
-    if (!CandidateAssets)
+    const char* const PrintablePath = Kind == EEditorDocumentKind::Untitled ? "Untitled" : CandidatePath.Data();
+    if (Catalog && !CandidateAssets)
     {
         LE_LOG(LogEditor, Error, "Could not allocate a scene asset session for '{}'.", PrintablePath);
         return {"scene_allocation_failed"};
     }
-    if (!Renderer.InitializeAssetProvider(CandidateAssets->Provider))
+    if (CandidateAssets && !Renderer.InitializeAssetProvider(CandidateAssets->Provider))
     {
         LE_LOG(LogEditor, Error, "Could not initialize material GPU resources for '{}'.", PrintablePath);
         return {"scene_asset_provider_failed"};
     }
 
-    FMaterialResolveContext MaterialCtx{&CandidateAssets->Session, &CandidateAssets->Provider};
     // We need a small bridge because FSceneAssetResolver passes one void* context to both ResolveMesh and ResolveMaterial.
     struct FResolveBridge
     {
@@ -1372,10 +1464,26 @@ FEditorSession::FScenePublicationResult FEditorSession::PublishScene(StringView 
             return ResolveMaterialCallback(&Ctx, Id, Out);
         }
     } Bridge{CandidateAssets.Get()};
-    (void)MaterialCtx;
-
-    const FSceneAssetResolver Resolver{&Bridge, &CandidateAssets->GetRegistry(), &FResolveBridge::ResolveMesh, &FResolveBridge::ResolveMaterial};
-    const auto Result = LoadScene(CandidatePath.View(), Resolver, Candidate, &Diagnostic);
+    // Headless sessions have no asset catalog. They still use the full camera and lighting preflight.
+    const FAssetRegistry& Registry = CandidateAssets ? CandidateAssets->GetRegistry() : HeadlessRegistry;
+    FSceneAssetResolver Resolver{nullptr, &Registry};
+    if (CandidateAssets)
+    {
+        Resolver = {&Bridge, &Registry, &FResolveBridge::ResolveMesh, &FResolveBridge::ResolveMaterial};
+    }
+    ESceneOperationResult Result = ESceneOperationResult::Success;
+    if (Kind == EEditorDocumentKind::Untitled)
+    {
+        if (!BuildNewScene(Candidate))
+        {
+            LE_LOG(LogEditor, Error, "Could not create a new scene.");
+            return {"scene_creation_failed"};
+        }
+    }
+    else
+    {
+        Result = LoadScene(CandidatePath.View(), Resolver, Candidate, &Diagnostic);
+    }
     if (Result != ESceneOperationResult::Success)
     {
         LE_LOG(LogEditor, Error, "Scene '{}': {} ({}:{} {}, entity {}, field {}, asset {}, file {}).",
@@ -1410,7 +1518,7 @@ FEditorSession::FScenePublicationResult FEditorSession::PublishScene(StringView 
     const FSceneRenderTargetDesc ViewportTarget = Renderer.GetViewportDesc();
     PreviewContext.ViewportWidth = ViewportTarget.Width > 0 ? ViewportTarget.Width : 1280;
     PreviewContext.ViewportHeight = ViewportTarget.Height > 0 ? ViewportTarget.Height : 720;
-    if (WorldRenderer.BuildSnapshot(CandidateWorld, CandidateAssets->GetRegistry(), PreviewContext, Preview, &PreviewReport) != EWorldRenderSnapshotBuildResult::Success)
+    if (WorldRenderer.BuildSnapshot(CandidateWorld, Registry, PreviewContext, Preview, &PreviewReport) != EWorldRenderSnapshotBuildResult::Success)
     {
         LE_LOG(LogEditor, Error, "Scene '{}' is not renderable: {} (mesh {}).",
                PrintablePath, static_cast<uint32>(PreviewReport.Result), PreviewReport.MeshIndex);
@@ -1423,7 +1531,10 @@ FEditorSession::FScenePublicationResult FEditorSession::PublishScene(StringView 
         {
             return {"scene_world_busy"};
         }
-        Scheduler.WaitForAllFrames();
+        if (Assets)
+        {
+            Scheduler.WaitForAllFrames();
+        }
     }
 
     const FWorldRenderCameraPose& CameraPose = Preview.GetAuthoredPrimaryCameraPose();
@@ -1432,13 +1543,17 @@ FEditorSession::FScenePublicationResult FEditorSession::PublishScene(StringView 
     const bool bKeepNavigation = bPreserveNavigation && CameraSceneId.IsValid() && CameraSceneId == NavigationSceneCameraId;
     NavigationSceneCameraId = CameraSceneId;
 
-    Scene = std::move(Candidate);
-    Assets = std::move(CandidateAssets);
+    Scene = Move(Candidate);
+    Assets = Move(CandidateAssets);
     CommandHistory.Clear();
     ViewportInteraction.CancelDrag();
     ActiveScenePath.Swap(CandidatePath);
+    DocumentKind = Kind;
+    if (Kind == EEditorDocumentKind::Untitled)
+    {
+        SelectedEntity = {};
+    }
     NavigationCameraId = CameraPose.PrimitiveId;
-    bSceneDirty = false;
     if (!bKeepNavigation)
     {
         CameraNavigation.Start(CameraPose.CameraToWorld);
@@ -1446,8 +1561,9 @@ FEditorSession::FScenePublicationResult FEditorSession::PublishScene(StringView 
     ReconcileSelection();
 
     LE_LOG(LogEditor, Info, "Loaded scene '{}' with {} entities and {} visible meshes.",
-           ActiveScenePath.Data(), Scene->GetWorld().GetEntityCount(), Preview.GetRenderScene().Meshes.Size());
-    LE_LOG(LogEditor, Info, "Scene texture uploads at publication: {}.", Assets->Provider.GetTextureUploadCount());
+           Kind == EEditorDocumentKind::Untitled ? "Untitled" : ActiveScenePath.Data(),
+           Scene->GetWorld().GetEntityCount(), Preview.GetRenderScene().Meshes.Size());
+    LE_LOG(LogEditor, Info, "Scene texture uploads at publication: {}.", GetTextureUploadCount());
     return {nullptr, bKeepNavigation};
 }
 
@@ -1552,7 +1668,7 @@ void FEditorSession::ReconcileSelection() noexcept
     }
 }
 
-bool FEditorSession::CaptureEntitySnapshot(const FSceneEntityId Id, FEditorEntitySnapshot& OutSnapshot) const noexcept
+bool FEditorSession::CaptureEntitySnapshot(const FSceneEntityId Id, FEditorEntitySnapshot& OutSnapshot, bool bCaptureChildren) const noexcept
 {
     OutSnapshot = {};
     if (!Scene || !Id.IsValid())
@@ -1566,14 +1682,33 @@ bool FEditorSession::CaptureEntitySnapshot(const FSceneEntityId Id, FEditorEntit
     }
     const FWorld& World = Scene->GetWorld();
     OutSnapshot.Id = Id;
-    FEntity Parent;
-    if (World.TryGetTransformParent(Entity, Parent) && World.IsAlive(Parent))
+    if (!OutSnapshot.Name.TryAssign(Scene->GetEntityName(Entity)))
     {
-        static_cast<void>(Scene->TryGetEntityId(Parent, OutSnapshot.ParentId));
+        return false;
     }
-    if (World.TryGetLocalTransform(Entity, OutSnapshot.Transform))
+    if (World.HasTransform(Entity))
     {
+        FEntity Parent;
+        if (!World.TryGetLocalTransform(Entity, OutSnapshot.Transform) || !World.TryGetTransformParent(Entity, Parent) ||
+            (Parent.IsValid() && !Scene->TryGetEntityId(Parent, OutSnapshot.ParentId)))
+        {
+            return false;
+        }
         OutSnapshot.bHasTransform = true;
+    }
+    if (bCaptureChildren && OutSnapshot.bHasTransform)
+    {
+        const auto Entities = Scene->GetEntities();
+        const auto Ids = Scene->GetEntityIds();
+        for (std::size_t Index = 0; Index < Entities.Size(); ++Index)
+        {
+            FEntity ChildParent;
+            if (World.TryGetTransformParent(Entities[Index], ChildParent) && ChildParent == Entity &&
+                !OutSnapshot.ChildIds.TryPushBack(Ids[Index]))
+            {
+                return false;
+            }
+        }
     }
     if (const auto* Meshes = World.GetMeshComponents())
     {
@@ -1618,61 +1753,83 @@ bool FEditorSession::CaptureEntitySnapshot(const FSceneEntityId Id, FEditorEntit
     return true;
 }
 
-bool FEditorSession::RestoreEntitySnapshot(const FEditorEntitySnapshot& Snapshot) noexcept
+bool FEditorSession::RestoreEntitySnapshot(const FEditorEntitySnapshot& Snapshot, FEntity* OutEntity) noexcept
 {
     if (!Scene || !Snapshot.Id.IsValid())
     {
         return false;
     }
+    FWorld& World = Scene->GetWorld();
+    if ((Snapshot.bHasDirectionalLight && Snapshot.DirectionalLight.bActive && HasOtherActive(World.GetDirectionalLightComponents())) ||
+        (Snapshot.bHasSkyAtmosphere && Snapshot.SkyAtmosphere.bActive && HasOtherActive(World.GetSkyAtmosphereComponents())) ||
+        (Snapshot.bHasSkyLight && Snapshot.SkyLight.bActive && HasOtherActive(World.GetSkyLightComponents())))
+    {
+        return false;
+    }
+    FEntity Parent;
+    if (Snapshot.ParentId.IsValid() && (!Scene->TryFindEntity(Snapshot.ParentId, Parent) || !World.HasTransform(Parent)))
+    {
+        return false;
+    }
+    Array<FEntity> Children;
+    if (!Children.TryReserve(Snapshot.ChildIds.Size()))
+    {
+        return false;
+    }
+    for (const FSceneEntityId ChildId : Snapshot.ChildIds)
+    {
+        FEntity Child, CurrentParent;
+        if (!Scene->TryFindEntity(ChildId, Child) || !World.TryGetTransformParent(Child, CurrentParent) || CurrentParent.IsValid())
+        {
+            return false;
+        }
+        Children.PushBack(Child);
+    }
+
     FEntity Entity;
     if (!Scene->TryCreateEntity(Snapshot.Id, Entity))
     {
         return false;
     }
-    FWorld& World = Scene->GetWorld();
-    if (Snapshot.bHasTransform)
+    auto AddComponent = [&](auto* Storage, const auto& Component)
     {
-        if (World.TryAddTransform(Entity, Snapshot.Transform) != EComponentMutationResult::Added)
+        return Storage != nullptr && World.TryAddComponent(*Storage, Entity, Component) == EComponentMutationResult::Added;
+    };
+    if ((!Snapshot.Name.IsEmpty() && !Scene->TrySetEntityName(Entity, Snapshot.Name.View())) ||
+        (Snapshot.bHasTransform && World.TryAddTransform(Entity, Snapshot.Transform) != EComponentMutationResult::Added) ||
+        (Parent.IsValid() && World.SetTransformParent(Entity, Parent) != ETransformParentResult::Reparented) ||
+        (Snapshot.bHasMesh && !AddComponent(World.GetMeshComponents(), Snapshot.Mesh)) ||
+        (Snapshot.bHasCamera && !AddComponent(World.GetCameraComponents(), Snapshot.Camera)) ||
+        (Snapshot.bHasDirectionalLight && !AddComponent(World.GetDirectionalLightComponents(), Snapshot.DirectionalLight)) ||
+        (Snapshot.bHasSkyAtmosphere && !AddComponent(World.GetSkyAtmosphereComponents(), Snapshot.SkyAtmosphere)) ||
+        (Snapshot.bHasSkyLight && !AddComponent(World.GetSkyLightComponents(), Snapshot.SkyLight)))
+    {
+        World.DestroyEntity(Entity);
+        return false;
+    }
+    for (const FEntity Child : Children)
+    {
+        if (World.SetTransformParent(Child, Entity) != ETransformParentResult::Reparented)
         {
+            // All children were roots before this attempt. Destruction detaches them without changing local poses.
             World.DestroyEntity(Entity);
             return false;
         }
-        if (Snapshot.ParentId.IsValid())
-        {
-            FEntity Parent;
-            if (Scene->TryFindEntity(Snapshot.ParentId, Parent) && World.IsAlive(Parent))
-            {
-                static_cast<void>(World.SetTransformParent(Entity, Parent));
-            }
-        }
     }
-    if (Snapshot.bHasMesh && World.GetMeshComponents() != nullptr)
+    if (NavigationCameraId.IsValid() && ((Snapshot.bHasCamera && Snapshot.Camera.bActive) || !Children.IsEmpty()) &&
+        !ValidateRenderState(AffectsPrimaryCamera(Entity)))
     {
-        static_cast<void>(World.TryAddComponent(*World.GetMeshComponents(), Entity, Snapshot.Mesh));
+        World.DestroyEntity(Entity);
+        return false;
     }
-    if (Snapshot.bHasCamera && World.GetCameraComponents() != nullptr)
-    {
-        static_cast<void>(World.TryAddComponent(*World.GetCameraComponents(), Entity, Snapshot.Camera));
-    }
-    if (Snapshot.bHasDirectionalLight && World.GetDirectionalLightComponents() != nullptr)
-    {
-        static_cast<void>(World.TryAddComponent(*World.GetDirectionalLightComponents(), Entity, Snapshot.DirectionalLight));
-    }
-    if (Snapshot.bHasSkyAtmosphere && World.GetSkyAtmosphereComponents() != nullptr)
-    {
-        static_cast<void>(World.TryAddComponent(*World.GetSkyAtmosphereComponents(), Entity, Snapshot.SkyAtmosphere));
-    }
-    if (Snapshot.bHasSkyLight && World.GetSkyLightComponents() != nullptr)
-    {
-        static_cast<void>(World.TryAddComponent(*World.GetSkyLightComponents(), Entity, Snapshot.SkyLight));
-    }
+    if (OutEntity) *OutEntity = Entity;
     SelectedEntity = Snapshot.Id;
-    bSceneDirty = true;
     return true;
 }
 
-bool FEditorSession::DestroyEntityWithoutHistory(const FSceneEntityId Id) noexcept
+bool FEditorSession::DestroyEntityWithoutHistory(const FEditorEntitySnapshot& Snapshot) noexcept
 {
+    const auto Id = Snapshot.Id;
     if (!Scene || !Id.IsValid())
     {
         return false;
@@ -1686,7 +1843,34 @@ bool FEditorSession::DestroyEntityWithoutHistory(const FSceneEntityId Id) noexce
     {
         return false;
     }
-    if (!Scene->GetWorld().DestroyEntity(Entity))
+    // Deletion promotes direct children to roots. Check the resulting camera pose
+    // before destroying the only copy of the parent and its components.
+    FWorld& World = Scene->GetWorld();
+    if (NavigationCameraId.IsValid() && (!Snapshot.ChildIds.IsEmpty() || Id == NavigationSceneCameraId))
+    {
+        const bool bFollow = AffectsPrimaryCamera(Entity);
+        Array<FEntity> Children;
+        if (!Children.TryReserve(Snapshot.ChildIds.Size())) return false;
+        for (const auto ChildId : Snapshot.ChildIds)
+        {
+            FEntity Child, Parent;
+            if (!Scene->TryFindEntity(ChildId, Child) || !World.TryGetTransformParent(Child, Parent) || Parent != Entity)
+                return false;
+            Children.PushBack(Child);
+        }
+        for (const FEntity Child : Children) World.ClearTransformParent(Child);
+        auto* Camera = World.GetComponent(*World.GetCameraComponents(), Entity);
+        const bool bActive = Camera && Camera->bActive;
+        if (Camera) Camera->bActive = false;
+        const bool bValid = ValidateRenderState(bFollow);
+        if (Camera) Camera->bActive = bActive;
+        if (!bValid)
+        {
+            for (const FEntity Child : Children) World.SetTransformParent(Child, Entity);
+            return false;
+        }
+    }
+    if (!World.DestroyEntity(Entity))
     {
         return false;
     }
@@ -1694,7 +1878,6 @@ bool FEditorSession::DestroyEntityWithoutHistory(const FSceneEntityId Id) noexce
     {
         SelectedEntity = {};
     }
-    bSceneDirty = true;
     return true;
 }
 

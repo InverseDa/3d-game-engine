@@ -220,15 +220,19 @@ bool FBasePass::IsConfigurationValid(const FBasePassResources& InResources, cons
         return false;
     }
 
+    if (!InResources.Materials.IsEmpty() && InResources.Materials.Size() != RenderScene.Meshes.Size()) return false;
     const uint32 VertexStride = InResources.Pipeline->GetDesc().VertexBindings[0].Stride;
-    for (const FRenderMeshProxy& Primitive : RenderScene.Meshes)
+    for (Array<FRenderMeshProxy>::SizeType Index = 0; Index < RenderScene.Meshes.Size(); ++Index)
     {
+        const auto& Primitive = RenderScene.Meshes[Index];
         if (!Primitive.PrimitiveId.IsValid() || !Primitive.MaterialAssetId.IsValid() || Primitive.Mesh == nullptr || Primitive.Material == nullptr || !IsFiniteMatrix(Primitive.LocalToWorld))
         {
             return false;
         }
         const FMeshAsset& Mesh = *Primitive.Mesh;
-        const FMaterialAsset& Material = *Primitive.Material;
+        const FMaterialAsset* Resolved = InResources.ResolveMaterial(Primitive, Index);
+        if (!Resolved) return false;
+        const FMaterialAsset& Material = *Resolved;
         if (!Mesh.HasValidGeometry() || !HasRenderMeshPass(Material.PassMask, ERenderMeshPassMask::SceneColor) ||
             !IsFiniteNonNegativeRgb(Material.BaseColor) || (Mesh.bHasNormals && !IsFiniteMatrix(Primitive.NormalToWorld)) ||
             !IsMaterialBindingValid(Material, InResources))
@@ -305,10 +309,11 @@ void FBasePass::Setup(FRenderPassSetupContext& Context)
     HashSet<FRHIBuffer*> IndexBuffers;
     HashSet<FRHIBuffer*> MaterialBuffers;
     HashSet<FRHITexture*> SampledTextures;
-    for (const FRenderMeshProxy& Primitive : Context.RenderScene->Meshes)
+    for (Array<FRenderMeshProxy>::SizeType Index = 0; Index < Context.RenderScene->Meshes.Size(); ++Index)
     {
+        const auto& Primitive = Context.RenderScene->Meshes[Index];
         const FMeshAsset& Mesh = *Primitive.Mesh;
-        const FMaterialAsset& Material = *Primitive.Material;
+        const FMaterialAsset& Material = *Resources.ResolveMaterial(Primitive, Index);
         if (VertexBuffers.Insert(Mesh.VertexBuffer))
         {
             const FRFGResourceHandle VertexBuffer = Context.GraphBridge->ImportBuffer("BasePassVertexBuffer", Mesh.VertexBuffer, ERHIResourceState::VertexBuffer);
@@ -390,10 +395,11 @@ void FBasePass::Record(FRenderPassRecordContext& Context)
     CommandList->SetScissorRect(Scissor);
 
     CommandList->SetBindGroup(ShaderBindings::BasePassViewSet, Resources.View.BindGroup);
-    for (const FRenderMeshProxy& Primitive : RenderScene.Meshes)
+    for (Array<FRenderMeshProxy>::SizeType Index = 0; Index < RenderScene.Meshes.Size(); ++Index)
     {
+        const auto& Primitive = RenderScene.Meshes[Index];
         const FMeshAsset& Mesh = *Primitive.Mesh;
-        const FMaterialAsset& Material = *Primitive.Material;
+        const FMaterialAsset& Material = *Resources.ResolveMaterial(Primitive, Index);
         FObjectConstants Constants;
         Constants.LocalToWorld = Primitive.LocalToWorld;
         if (Mesh.bHasNormals)

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Asset/MaterialParameters.h"
 #include "Asset/RenderAssetTypes.h"
 #include "CoreMinimal.h"
 #include "Reflection/ReflectionMacros.h"
@@ -26,6 +27,7 @@ struct FWorldMeshComponent : public FWorldPrimitive
     FMeshAssetHandle Mesh;
     FMaterialAssetHandle Material;
     uint64 SortKey = 0;
+    FMaterialOverrides MaterialOverrides;
 };
 
 // Renderer-neutral authored camera data. Camera pose is supplied by the

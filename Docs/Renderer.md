@@ -266,7 +266,7 @@ sink 缺失或拒绝时不会提交，未转移资源仍由 RFG 精确清理。
 ## 8. 当前限制
 
 1. **BasePass 仍是最小 vertical slice**：生产级 `Forward+`、`Deferred`、透明与多 Pass 材质尚未实现；`EShadingPath` 枚举存在但未驱动选择。
-2. **材质范围**：当前支持 opaque base color 和单张颜色纹理。纹理参数表、材质实例和通用 shader variant 仍待扩展。
+2. **材质范围** 不透明 PBR 绘制可以逐网格覆盖基础色、金属度、粗糙度、法线强度、遮蔽强度和自发光。无覆盖的网格沿用基础绑定。对有覆盖的可见网格，`FMaterialInstanceBindings` 在当前帧槽准备独立常量缓冲和绑定组，复用基础纹理和采样器。通用着色器变体与实例纹理替换仍待扩展。
 3. **场景数据范围**：已有主相机、CPU 视锥剔除、单方向光和单张方向光阴影图。LOD 与 occlusion culling 留给后续阶段。
 4. **单视图限制**：`FRenderer::RenderFrame` 仅取 `ViewFamily.Views.front()`，多视口、分屏和级联阴影仍待扩展。
 5. **同步资产路径**：Asset registry 和 WorldRenderer snapshot build 仍同步执行，没有异步加载或 render thread。

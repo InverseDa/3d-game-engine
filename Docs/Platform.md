@@ -31,7 +31,11 @@ Windows 使用 `CreateWindowEx` 的 `lpParam` 和 `GWLP_USERDATA` 将 WndProc �
 没有动态初始化的全局窗口表。macOS 的 AppKit delegate 和 Metal layer 均留在私有
 Objective-C++ 实现中。
 
+Win64 编辑器收到关闭请求后可通过 `CancelCloseRequest()` 撤回仍有效的窗口请求并继续处理输入。是否保存或退出由编辑器决定。Game 保持原有退出行为。`ChooseJsonFile()` 通过原生文件窗口选择打开或保存路径，成功返回 UTF-8 绝对路径，取消和失败各自返回独立状态。保存时由系统确认覆盖，写入仍由场景模块执行。
+
 ## 事件契约
+
+Win32 使用 Unicode 窗口与消息队列。标题从 UTF-8 转换，`WM_CHAR` 中的 UTF-16 代理对合并为单个码点后发布 `TextInput`，取消输入时清除待配对字符。窗口可通过 `TryGetSystemFontDirectory` 提供系统字体目录，具体字体由编辑器选择。
 
 `FPlatformEventQueue` 是 FIFO value queue。当前事件类型为：
 

@@ -3,8 +3,14 @@
 #include "Application/RuntimeModule.h"
 #include "CoreMinimal.h"
 #include "EditorCore/EditorContentGeneration.h"
+#include "EditorCore/EditorDocumentActions.h"
 #include "EditorCore/EditorLogBuffer.h"
 #include "EditorCore/EditorSession.h"
+#include "EditorAssetPanel.h"
+#include "EditorComponentPanel.h"
+#include "EditorHierarchyPanel.h"
+#include "EditorInspectorPanel.h"
+#include "FileSystem/FileSystem.h"
 #include "ImGuiCanvasTranslator.h"
 #include "ImGuiPlatformBridge.h"
 #include "Logger/Log.h"
@@ -19,7 +25,6 @@
 #include "World/World.h"
 #include "WorldRenderer/WorldRenderer.h"
 
-#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <imgui.h>
@@ -36,10 +41,6 @@ namespace
 static constexpr EPixelFormat EditorBackBufferFormat = EPixelFormat::B8G8R8A8_SRGB;
 static constexpr uint32 DefaultEditorWidth = 1600;
 static constexpr uint32 DefaultEditorHeight = 900;
-static constexpr float Pi = 3.14159265358979323846f;
-static constexpr float DegToRad = Pi / 180.0f;
-static constexpr float RadToDeg = 180.0f / Pi;
-
 FSceneRenderTargetDesc GetBackBufferTarget(const FRHISwapchain& Swapchain, const FPlatformWindowSize FallbackSize)
 {
     const FRHITextureView* const View = Swapchain.GetCurrentBackBufferView();
@@ -50,51 +51,6 @@ FSceneRenderTargetDesc GetBackBufferTarget(const FRHISwapchain& Swapchain, const
     const FRHITextureDesc& Desc = View->GetTexture()->GetDesc();
     const EPixelFormat ViewFormat = View->GetDesc().Format;
     return {Desc.Width, Desc.Height, ViewFormat == EPixelFormat::Unknown ? Desc.Format : ViewFormat};
-}
-
-Math::Vector3f QuaternionToEulerDegrees(const Math::Quaternionf& Q) noexcept
-{
-    const float SinrCosp = 2.0f * (Q.w * Q.x + Q.y * Q.z);
-    const float CosrCosp = 1.0f - 2.0f * (Q.x * Q.x + Q.y * Q.y);
-    const float Roll = std::atan2(SinrCosp, CosrCosp);
-
-    const float Sinp = Math::Clamp(2.0f * (Q.w * Q.y - Q.z * Q.x), -1.0f, 1.0f);
-    const float Pitch = std::asin(Sinp);
-
-    const float SinyCosp = 2.0f * (Q.w * Q.z + Q.x * Q.y);
-    const float CosyCosp = 1.0f - 2.0f * (Q.y * Q.y + Q.z * Q.z);
-    const float Yaw = std::atan2(SinyCosp, CosyCosp);
-
-    return Math::Vector3f(Roll * RadToDeg, Pitch * RadToDeg, Yaw * RadToDeg);
-}
-
-Math::Quaternionf EulerDegreesToQuaternion(const Math::Vector3f& Degrees) noexcept
-{
-    const float HalfX = Degrees.Values[0] * DegToRad * 0.5f;
-    const float HalfY = Degrees.Values[1] * DegToRad * 0.5f;
-    const float HalfZ = Degrees.Values[2] * DegToRad * 0.5f;
-
-    const float Cx = std::cos(HalfX);
-    const float Sx = std::sin(HalfX);
-    const float Cy = std::cos(HalfY);
-    const float Sy = std::sin(HalfY);
-    const float Cz = std::cos(HalfZ);
-    const float Sz = std::sin(HalfZ);
-
-    Math::Quaternionf Result;
-    Result.w = Cx * Cy * Cz + Sx * Sy * Sz;
-    Result.x = Sx * Cy * Cz - Cx * Sy * Sz;
-    Result.y = Cx * Sy * Cz + Sx * Cy * Sz;
-    Result.z = Cx * Cy * Sz - Sx * Sy * Cz;
-    return Result;
-}
-
-const char* GetAssetTypeLabel(const FAssetTypeId Type) noexcept
-{
-    if (Type == GetAssetTypeId<FMeshAsset>()) return "Mesh";
-    if (Type == GetAssetTypeId<FMaterialAsset>()) return "Material";
-    if (Type == GetAssetTypeId<FCpuTextureAsset>()) return "Texture";
-    return "Asset";
 }
 
 const char* GetLogLevelLabel(const LogLevel Level) noexcept
@@ -336,7 +292,23 @@ private:
         IO.IniFilename = nullptr;
         ApplyLimitlessDarkTheme();
 
-        if (!CanvasTranslator.UploadFontAtlas(*Device))
+        // Font data is borrowed by ImGui only until the atlas is baked.
+        Array<uint8> FontData;
+        String FontPath;
+        if (Window->TryGetSystemFontDirectory(FontPath) && FontPath.TryAppend("/msyh.ttc") &&
+            ReadContentFile(FontPath.View(), 64 * 1024 * 1024, FontData) == EFileSystemResult::Success && !FontData.IsEmpty())
+        {
+            IO.Fonts->AddFontDefault();
+            ImFontConfig Config;
+            Config.MergeMode = true;
+            Config.FontDataOwnedByAtlas = false;
+            Config.OversampleH = Config.OversampleV = 1;
+            IO.Fonts->AddFontFromMemoryTTF(FontData.Data(), static_cast<int>(FontData.Size()), 14.0f,
+                                          &Config, IO.Fonts->GetGlyphRangesChineseFull());
+        }
+        const bool bUploaded = CanvasTranslator.UploadFontAtlas(*Device);
+        IO.Fonts->ClearInputData();
+        if (!bUploaded)
         {
             return false;
         }
@@ -383,6 +355,232 @@ private:
         Device = nullptr;
     }
 
+    void ResetViewportInput() noexcept
+    {
+        Session.GetViewportInteraction().CancelDrag();
+        bPendingViewportPick = false;
+        if (bViewportNavigating)
+        {
+            Window->SetMouseCapture(false);
+            bViewportNavigating = false;
+        }
+        Input.ResetKeysAndMotion();
+    }
+
+    void ReturnToEdit(bool bFailure = false) noexcept
+    {
+        if (Session.IsPlaying() && !Session.StopPlay()) return;
+        ResetViewportInput();
+        SetDocumentStatus(bFailure ? "Play stopped after a runtime error. Check Console." : "Stopped. Author scene restored.", bFailure);
+    }
+
+    void TogglePlay() noexcept
+    {
+        if (DocumentActions.IsBusy() || HierarchyPanel.IsRenaming()) return;
+        if (Session.IsPlaying())
+        {
+            ReturnToEdit();
+            return;
+        }
+        if (!Session.StartPlay())
+        {
+            SetDocumentStatus("Cannot play. Check the active camera and Console.", true);
+            return;
+        }
+        ResetViewportInput();
+        ComponentPanel.Reset();
+        HierarchyPanel.Reset();
+        bPendingUndo = bPendingRedo = bPendingShaderPreview = false;
+        bShowViewportPanel = true;
+        ImGui::SetWindowFocus("Viewport");
+        StatusBanner.Clear();
+    }
+
+    void RequestDocument(EEditorDocumentAction Action) noexcept
+    {
+        if (Session.IsPlaying())
+        {
+            if (Action != EEditorDocumentAction::Exit) return;
+            ReturnToEdit();
+        }
+        if ((Action == EEditorDocumentAction::Reload && !Session.CanReload()) ||
+            (Action == EEditorDocumentAction::Refresh && !Session.CanRefresh()) ||
+            !DocumentActions.Request(Action, Session.IsSceneDirty()))
+        {
+            return;
+        }
+        Session.FinishEdit();
+        ResetViewportInput();
+    }
+
+    const char* DocumentName() const noexcept
+    {
+        if (Session.GetDocumentKind() == EEditorDocumentKind::Sample)
+        {
+            return GetEditorSampleDisplayName(Session.GetActiveSample());
+        }
+        const StringView Path = Session.GetActiveScenePath();
+        if (Path.IsEmpty())
+        {
+            return "Untitled";
+        }
+        std::size_t Start = Path.Size();
+        while (Start && Path[Start - 1] != '/' && Path[Start - 1] != '\\')
+        {
+            --Start;
+        }
+        return Path.Data() + Start;
+    }
+
+    void SetDocumentStatus(StringView Message, bool bError = false) noexcept
+    {
+        static_cast<void>(StatusBanner.TryAssign(Message));
+        bStatusBannerError = bError;
+    }
+
+    bool PickSceneFile(EPlatformFileDialog Mode, String& Path) noexcept
+    {
+        const auto Result = Window->ChooseJsonFile(Mode, Path);
+        ImGuiBridge.ResetModifiersAndButtons();
+        Input.ResetKeysAndMotion();
+        if (Result == EPlatformFileDialogResult::Failed)
+        {
+            SetDocumentStatus("Could not open the file dialog.", true);
+            LE_LOG(LogEditorView, Error, "Scene file dialog failed.");
+        }
+        else if (Result == EPlatformFileDialogResult::Cancelled)
+        {
+            SetDocumentStatus("File selection cancelled.");
+        }
+        return Result == EPlatformFileDialogResult::Selected;
+    }
+
+    bool SaveDocument() noexcept
+    {
+        const bool bChoosePath = Session.RequiresSaveAs() || DocumentActions.GetPending() == EEditorDocumentAction::SaveAs;
+        String Path;
+        if (bChoosePath && !PickSceneFile(EPlatformFileDialog::Save, Path))
+        {
+            return false;
+        }
+        const FEditorSaveResult Result = bChoosePath ? Session.SaveSceneAs(Path.View()) : Session.SaveActiveScene();
+        SetDocumentStatus(Result.Message.View(), !Result.bSuccess);
+        return Result.bSuccess;
+    }
+
+    // Execute document changes outside ImGui traversal, before ticking the world.
+    void ProcessDocumentActions() noexcept
+    {
+        if (DocumentActions.NeedsSave())
+        {
+            DocumentActions.CompleteSave(SaveDocument());
+        }
+        bool bLoaded = false;
+        switch (DocumentActions.TakeReadyAction())
+        {
+        case EEditorDocumentAction::NewScene:
+            bLoaded = Session.NewScene(FrameScheduler, Renderer);
+            break;
+        case EEditorDocumentAction::OpenScene:
+        {
+            String Path;
+            if (!PickSceneFile(EPlatformFileDialog::Open, Path))
+            {
+                return;
+            }
+            bLoaded = Session.OpenScene(Path.View(), FrameScheduler, Renderer);
+            break;
+        }
+        case EEditorDocumentAction::OpenSample:
+            bLoaded = Session.OpenSample(PendingSample, FrameScheduler, Renderer);
+            break;
+        case EEditorDocumentAction::Reload:
+            bLoaded = Session.ReloadActiveScene(FrameScheduler, Renderer);
+            break;
+        case EEditorDocumentAction::Refresh:
+            if (!Session.RefreshPublishedGeneration(FrameScheduler, Renderer))
+            {
+                SetDocumentStatus("No generation change. See Console for details.");
+                return;
+            }
+            bLoaded = true;
+            break;
+        case EEditorDocumentAction::Exit:
+            bExitRequested = true;
+            return;
+        default:
+            return;
+        }
+        if (bLoaded)
+        {
+            ComponentPanel.Reset();
+            HierarchyPanel.Reset();
+            AssetPanel.Reset();
+            InspectorPanel.ClearFilter();
+            Input.ResetKeysAndMotion();
+            SetDocumentStatus("Scene ready.");
+        }
+        else
+        {
+            SetDocumentStatus("Scene unchanged. See Console for details.", true);
+        }
+    }
+
+    void BuildUnsavedDialog() noexcept
+    {
+        if (!DocumentActions.NeedsConfirmation())
+        {
+            return;
+        }
+        constexpr const char* Title = "Unsaved Changes";
+        if (!ImGui::IsPopupOpen(Title))
+        {
+            ImGui::OpenPopup(Title);
+        }
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowSize(ImVec2(396.0f, 0.0f));
+        if (!ImGui::BeginPopupModal(Title, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
+        {
+            return;
+        }
+        const char* Intent = "continuing";
+        switch (DocumentActions.GetPending())
+        {
+        case EEditorDocumentAction::NewScene: Intent = "creating a new scene"; break;
+        case EEditorDocumentAction::OpenScene: Intent = "opening another scene"; break;
+        case EEditorDocumentAction::OpenSample: Intent = "switching samples"; break;
+        case EEditorDocumentAction::Reload: Intent = "reloading from disk"; break;
+        case EEditorDocumentAction::Refresh: Intent = "refreshing content"; break;
+        case EEditorDocumentAction::Exit: Intent = "closing the editor"; break;
+        default: break;
+        }
+        ImGui::TextWrapped("Save changes to %s before %s?", DocumentName(), Intent);
+        ImGui::Spacing();
+        ImGui::TextDisabled("Discard loses unsaved scene edits.");
+        ImGui::Spacing();
+        const ImVec2 Size(121.0f, 28.0f);
+        if (ImGui::Button(Session.RequiresSaveAs() ? "Save As..." : "Save", Size))
+        {
+            DocumentActions.Decide(EEditorSaveChoice::Save);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Discard", Size))
+        {
+            DocumentActions.Decide(EEditorSaveChoice::Discard);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", Size) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        {
+            DocumentActions.Decide(EEditorSaveChoice::Cancel);
+        }
+        ImGui::SetItemDefaultFocus();
+        if (!DocumentActions.NeedsConfirmation())
+        {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
     EApplicationTickResult ProcessPlatformEvents(double DeltaSeconds)
     {
         Input.BeginFrame();
@@ -401,10 +599,6 @@ private:
             {
                 ImGuiBridge.ProcessEvent(Window->GetId(), Event);
             }
-            if (Event.WindowId == Window->GetId() && Event.Type == EPlatformEventType::CloseRequested)
-            {
-                return EApplicationTickResult::Exit;
-            }
             if (Event.WindowId == Window->GetId() &&
                 (Event.Type == EPlatformEventType::InputCanceled ||
                  (Event.Type == EPlatformEventType::FocusChanged && !Event.bFocused)))
@@ -415,10 +609,19 @@ private:
                     bViewportNavigating = false;
                 }
                 Session.GetViewportInteraction().CancelDrag();
+                Session.FinishEdit();
                 bPendingViewportPick = false;
             }
         }
-        return (Window->IsCloseRequested() || bExitRequested) ? EApplicationTickResult::Exit : EApplicationTickResult::Continue;
+        if (Window->IsCloseRequested())
+        {
+            if (!Window->CancelCloseRequest())
+            {
+                return EApplicationTickResult::Exit;
+            }
+            RequestDocument(EEditorDocumentAction::Exit);
+        }
+        return EApplicationTickResult::Continue;
     }
 
     EApplicationTickResult Update(const FApplicationTickContext& Context)
@@ -439,7 +642,7 @@ private:
         }
 
         // Handle right-mouse capture transitions for Viewport navigation.
-        if (ImGuiBridge.WasRightMousePressed() && bViewportHovered)
+        if (!DocumentActions.IsBusy() && ImGuiBridge.WasRightMousePressed() && bViewportHovered)
         {
             Session.GetViewportInteraction().CancelDrag();
             bPendingViewportPick = false;
@@ -453,15 +656,30 @@ private:
         }
 
         const ImGuiIO& IO = ImGui::GetIO();
-        // Capture global shortcuts before any scene reload resets input.
-        const bool bReloadShortcut = Input.GetFrame().WasKeyPressed(EPlatformKey::F5);
-        const bool bRefreshShortcut = Input.GetFrame().WasKeyPressed(EPlatformKey::F6);
-        const bool bShaderShortcut = Input.GetFrame().WasKeyPressed(EPlatformKey::F7);
-        const bool bSaveShortcut = ImGuiBridge.WasCtrlSPressed();
+        if (!Session.IsPlaying() && !DocumentActions.IsBusy() && !HierarchyPanel.IsRenaming())
+        {
+            if (ImGuiBridge.WasCtrlNPressed()) RequestDocument(EEditorDocumentAction::NewScene);
+            else if (ImGuiBridge.WasCtrlOPressed()) RequestDocument(EEditorDocumentAction::OpenScene);
+            else if (ImGuiBridge.WasCtrlShiftSPressed()) RequestDocument(EEditorDocumentAction::SaveAs);
+            else if (ImGuiBridge.WasCtrlSPressed()) RequestDocument(EEditorDocumentAction::Save);
+            else if (Input.GetFrame().WasKeyPressed(EPlatformKey::F5)) RequestDocument(EEditorDocumentAction::Reload);
+            else if (Input.GetFrame().WasKeyPressed(EPlatformKey::F6)) RequestDocument(EEditorDocumentAction::Refresh);
+        }
+        const bool bDocumentBusy = Session.IsPlaying() || DocumentActions.IsBusy() || HierarchyPanel.IsRenaming();
+        ProcessDocumentActions();
+        if (bExitRequested)
+        {
+            return EApplicationTickResult::Exit;
+        }
+        const bool bShaderShortcut = !bDocumentBusy && Input.GetFrame().WasKeyPressed(EPlatformKey::F7);
         const bool bUndoShortcut = !IO.WantTextInput && ImGuiBridge.WasCtrlZPressed();
         const bool bRedoShortcut = !IO.WantTextInput && ImGuiBridge.WasCtrlYPressed();
+        if (bDocumentBusy)
+        {
+            bPendingUndo = bPendingRedo = bPendingShaderPreview = false;
+        }
 
-        if (!IO.WantTextInput && !bViewportNavigating && !ImGuiBridge.IsCtrlDown() && !ImGuiBridge.IsAltDown())
+        if (!bDocumentBusy && !IO.WantTextInput && !bViewportNavigating && !ImGuiBridge.IsCtrlDown() && !ImGuiBridge.IsAltDown())
         {
             FEditorViewportInteraction& Interaction = Session.GetViewportInteraction();
             if (ImGuiBridge.WasQPressed())
@@ -486,81 +704,50 @@ private:
             }
         }
 
-        if (bPendingSampleSwitch)
-        {
-            bPendingSampleSwitch = false;
-            Session.GetViewportInteraction().CancelDrag();
-            bPendingViewportPick = false;
-            if (Session.OpenSample(PendingSample, FrameScheduler, Renderer))
-            {
-                Input.ResetKeysAndMotion();
-            }
-        }
-        if (bPendingReload || bReloadShortcut)
-        {
-            bPendingReload = false;
-            Session.GetViewportInteraction().CancelDrag();
-            bPendingViewportPick = false;
-            if (Session.ReloadActiveScene(FrameScheduler, Renderer))
-            {
-                Input.ResetKeysAndMotion();
-            }
-        }
-        if (bPendingRefresh || bRefreshShortcut)
-        {
-            bPendingRefresh = false;
-            Session.GetViewportInteraction().CancelDrag();
-            bPendingViewportPick = false;
-            static_cast<void>(Session.RefreshPublishedGeneration(FrameScheduler, Renderer));
-        }
-        if (bPendingUndo || bUndoShortcut)
+        if (!bDocumentBusy && (bPendingUndo || bUndoShortcut))
         {
             bPendingUndo = false;
             Session.GetViewportInteraction().CancelDrag();
             bPendingViewportPick = false;
+            Session.FinishEdit();
             const StringView UndoDesc = Session.GetUndoDescription();
             String DescCopy;
             static_cast<void>(DescCopy.TryAssign(UndoDesc));
             if (Session.Undo(&FrameScheduler))
             {
+                ComponentPanel.Reset();
                 char Banner[160];
                 std::snprintf(Banner, sizeof(Banner), "Undo: %s", DescCopy.IsEmpty() ? "Edit" : DescCopy.Data());
                 static_cast<void>(StatusBanner.TryAssign(Banner));
                 bStatusBannerError = false;
             }
         }
-        if (bPendingRedo || bRedoShortcut)
+        if (!bDocumentBusy && (bPendingRedo || bRedoShortcut))
         {
             bPendingRedo = false;
             Session.GetViewportInteraction().CancelDrag();
             bPendingViewportPick = false;
+            Session.FinishEdit();
             const StringView RedoDesc = Session.GetRedoDescription();
             String DescCopy;
             static_cast<void>(DescCopy.TryAssign(RedoDesc));
             if (Session.Redo(&FrameScheduler))
             {
+                ComponentPanel.Reset();
                 char Banner[160];
                 std::snprintf(Banner, sizeof(Banner), "Redo: %s", DescCopy.IsEmpty() ? "Edit" : DescCopy.Data());
                 static_cast<void>(StatusBanner.TryAssign(Banner));
                 bStatusBannerError = false;
             }
         }
-        if (bPendingSave || bSaveShortcut)
-        {
-            bPendingSave = false;
-            const FEditorSaveResult SaveRes = Session.SaveActiveScene();
-            static_cast<void>(StatusBanner.TryAssign(SaveRes.Message.View()));
-            bStatusBannerError = !SaveRes.bSuccess;
-        }
-
         const bool bTriggerShaderPreview = bPendingShaderPreview || bShaderShortcut;
         bPendingShaderPreview = false;
         Session.UpdateShaderPreview(bTriggerShaderPreview, ShaderBundle.GetBaselineBasePassPixelBytes(), FrameScheduler, Renderer);
 
         const FWorldTickContext WorldCtx{Context.FrameIndex, Context.DeltaSeconds, Context.ElapsedSeconds};
-        if (!Session.TickWorld(WorldCtx))
+        if (Session.IsPlaying() && !Session.TickWorld(WorldCtx))
         {
-            return EApplicationTickResult::Exit;
+            ReturnToEdit(true);
         }
 
         if (bViewportNavigating)
@@ -640,14 +827,56 @@ private:
     void BuildEditorUI() noexcept
     {
         ImGui::NewFrame();
+        const bool bShortcutAvailable = !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive() &&
+                                         !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+        if ((Session.IsPlaying() && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ||
+            (bShortcutAvailable && ImGui::IsKeyPressed(ImGuiKey_F8, false)))
+        {
+            TogglePlay();
+        }
+        ImGui::BeginDisabled(DocumentActions.NeedsConfirmation());
         BuildDockspaceAndMenuBar();
         if (bShowViewportPanel) BuildViewportPanel();
-        if (bShowOutlinerPanel) BuildOutlinerPanel();
+        HierarchyPanel.Draw(Session, bShowOutlinerPanel, !Session.IsPlaying() && !DocumentActions.IsBusy() && !bViewportNavigating);
         if (bShowInspectorPanel) BuildInspectorPanel();
+        if (HierarchyPanel.Message)
+        {
+            SetDocumentStatus(HierarchyPanel.Message, HierarchyPanel.bError);
+            HierarchyPanel.Message = nullptr;
+        }
         if (bShowContentPanel) BuildContentPanel();
+        if (AssetPanel.Message) SetDocumentStatus(AssetPanel.Message, AssetPanel.bError);
+        AssetPanel.EndFrame();
         if (bShowConsolePanel) BuildConsolePanel();
+        ImGui::EndDisabled();
+        BuildUnsavedDialog();
+        // Close gestures even when their control is hidden or the drag was cancelled.
+        if (!ImGui::IsAnyItemActive() && !Session.GetViewportInteraction().IsDragging())
+        {
+            Session.FinishEdit();
+        }
         ImGui::Render();
         CanvasTranslator.Translate(ImGui::GetDrawData(), CanvasDrawList);
+    }
+
+    void DrawPlayControls() noexcept
+    {
+        const bool bPlaying = Session.IsPlaying();
+        const ImVec4 Accent = bPlaying ? ImVec4(0.69f, 0.22f, 0.19f, 1.0f) : ImVec4(0.10f, 0.42f, 0.30f, 1.0f);
+        ImGui::BeginDisabled(DocumentActions.IsBusy() || HierarchyPanel.IsRenaming());
+        ImGui::PushStyleColor(ImGuiCol_Button, Accent);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(Accent.x + 0.12f, Accent.y + 0.12f, Accent.z + 0.12f, 1.0f));
+        const bool bToggle = ImGui::SmallButton(bPlaying ? " Stop (Esc) " : " Play (F8) ");
+        ImGui::PopStyleColor(2);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", bPlaying ? "Discard runtime changes and return to editing" : "Run a copy including unsaved changes");
+        ImGui::EndDisabled();
+        if (bToggle) TogglePlay();
+        if (Session.IsPlaying())
+        {
+            ImGui::TextColored(ImVec4(0.38f, 0.92f, 0.70f, 1.0f), "PLAYING  %.1fs  |  %llu frames",
+                               Session.GetPlayElapsedSeconds(), Session.GetPlayFrameCount());
+        }
     }
 
     void BuildDockspaceAndMenuBar() noexcept
@@ -673,6 +902,9 @@ private:
         {
             if (ImGui::BeginMenu("File"))
             {
+                ImGui::BeginDisabled(Session.IsPlaying());
+                if (ImGui::MenuItem("New Scene", "Ctrl+N")) RequestDocument(EEditorDocumentAction::NewScene);
+                if (ImGui::MenuItem("Open Scene...", "Ctrl+O")) RequestDocument(EEditorDocumentAction::OpenScene);
                 if (ImGui::BeginMenu("Open Sample"))
                 {
                     const EEditorSampleKind Samples[] = {
@@ -683,28 +915,25 @@ private:
                     };
                     for (const EEditorSampleKind Sample : Samples)
                     {
-                        const bool bCurrent = Session.GetActiveSample() == Sample;
+                        const bool bCurrent = Session.GetDocumentKind() == EEditorDocumentKind::Sample && Session.GetActiveSample() == Sample;
                         if (ImGui::MenuItem(GetEditorSampleDisplayName(Sample), nullptr, bCurrent))
                         {
                             PendingSample = Sample;
-                            bPendingSampleSwitch = true;
+                            RequestDocument(EEditorDocumentAction::OpenSample);
                         }
                     }
                     ImGui::EndMenu();
                 }
-                if (ImGui::MenuItem("Save Scene", "Ctrl+S"))
-                {
-                    bPendingSave = true;
-                }
                 ImGui::Separator();
-                if (ImGui::MenuItem("Exit"))
-                {
-                    bExitRequested = true;
-                }
+                if (ImGui::MenuItem("Save Scene", "Ctrl+S")) RequestDocument(EEditorDocumentAction::Save);
+                if (ImGui::MenuItem("Save Scene As...", "Ctrl+Shift+S")) RequestDocument(EEditorDocumentAction::SaveAs);
+                ImGui::Separator();
+                ImGui::EndDisabled();
+                if (ImGui::MenuItem("Exit", "Alt+F4")) RequestDocument(EEditorDocumentAction::Exit);
                 ImGui::EndMenu();
             }
 
-            if (ImGui::BeginMenu("Edit"))
+            if (ImGui::BeginMenu("Edit", !Session.IsPlaying()))
             {
                 char UndoLabel[128];
                 if (Session.CanUndo())
@@ -743,6 +972,10 @@ private:
                 {
                     static_cast<void>(Session.FocusSelectedEntity());
                 }
+                if (ImGui::MenuItem("Duplicate Subtree", "Ctrl+D", false, Session.GetSelectedEntity().IsValid()))
+                {
+                    HierarchyPanel.Duplicate(Session);
+                }
                 if (ImGui::MenuItem("Delete Selected", nullptr, false, Session.GetSelectedEntity().IsValid()))
                 {
                     static_cast<void>(Session.DeleteSelectedEntity());
@@ -750,15 +983,15 @@ private:
                 ImGui::EndMenu();
             }
 
-            if (ImGui::BeginMenu("Tools"))
+            if (ImGui::BeginMenu("Tools", !Session.IsPlaying()))
             {
-                if (ImGui::MenuItem("Reload Scene", "F5"))
+                if (ImGui::MenuItem("Reload Scene", "F5", false, Session.CanReload()))
                 {
-                    bPendingReload = true;
+                    RequestDocument(EEditorDocumentAction::Reload);
                 }
-                if (ImGui::MenuItem("Refresh Published Content", "F6"))
+                if (ImGui::MenuItem("Refresh Published Content", "F6", false, Session.CanRefresh()))
                 {
-                    bPendingRefresh = true;
+                    RequestDocument(EEditorDocumentAction::Refresh);
                 }
                 if (ImGui::MenuItem("Preview BasePass Shader", "F7"))
                 {
@@ -778,8 +1011,15 @@ private:
             }
 
             ImGui::Separator();
+            DrawPlayControls();
+            ImGui::Separator();
             const char* const DirtyMark = Session.IsSceneDirty() ? "*" : "";
-            ImGui::TextDisabled("Sample: %s%s", GetEditorSampleDisplayName(Session.GetActiveSample()), DirtyMark);
+            const bool bSample = Session.GetDocumentKind() == EEditorDocumentKind::Sample;
+            ImGui::TextDisabled("%s%s%s", bSample ? "Sample: " : "", DocumentName(), DirtyMark);
+            if (ImGui::IsItemHovered() && !Session.GetActiveScenePath().IsEmpty())
+            {
+                ImGui::SetTooltip("%s", Session.GetActiveScenePath().Data());
+            }
             if (!StatusBanner.IsEmpty())
             {
                 ImGui::Separator();
@@ -837,10 +1077,12 @@ private:
 
             FRHITextureView* const ViewportView = Renderer.GetViewportTextureView();
             const ImVec2 ImageTopLeft = ImGui::GetCursorScreenPos();
+            bool bAssetDrop = false;
             if (ViewportView != nullptr && Avail.x > 1.0f && Avail.y > 1.0f)
             {
                 const ImTextureID TexId = static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(ViewportView));
                 ImGui::Image(TexId, Avail);
+                bAssetDrop = !Session.IsPlaying() && AssetPanel.AcceptOnImage();
             }
 
             // Top-left FPS / resolution / speed overlay
@@ -855,6 +1097,12 @@ private:
             const ImVec2 BoxMax(BoxMin.x + TextSize.x + 14.0f, BoxMin.y + TextSize.y + 8.0f);
             DrawList->AddRectFilled(BoxMin, BoxMax, IM_COL32(14, 16, 20, 190), 4.0f);
             DrawList->AddText(ImVec2(BoxMin.x + 7.0f, BoxMin.y + 4.0f), IM_COL32(230, 236, 245, 255), OverlayText);
+
+            if (Session.IsPlaying())
+            {
+                ImGui::End();
+                return;
+            }
 
             // Floating Viewport Gizmo & Edit Toolbar (top-left below FPS badge)
             FEditorViewportInteraction& Interaction = Session.GetViewportInteraction();
@@ -950,8 +1198,10 @@ private:
             if (Scene != nullptr && Avail.x > 1.0f && Avail.y > 1.0f &&
                 Session.BuildViewportCameraState(VpDesc.Width, VpDesc.Height, CamState))
             {
-                const float MouseX = ImGuiBridge.GetMouseX();
-                const float MouseY = ImGuiBridge.GetMouseY();
+                // Use the same queued input as the widgets. A short drag may start and end in one platform tick.
+                const ImVec2 Mouse = ImGui::GetMousePos();
+                const float MouseX = Mouse.x;
+                const float MouseY = Mouse.y;
                 const float ScaleX = static_cast<float>(VpDesc.Width) / Avail.x;
                 const float ScaleY = static_cast<float>(VpDesc.Height) / Avail.y;
                 const float LocalX = (MouseX - ImageTopLeft.x) * ScaleX;
@@ -959,6 +1209,11 @@ private:
                 const bool bInImage = MouseX >= ImageTopLeft.x && MouseX < ImageTopLeft.x + Avail.x &&
                                       MouseY >= ImageTopLeft.y && MouseY < ImageTopLeft.y + Avail.y &&
                                       !bToolbarHovered;
+                if (bAssetDrop && bInImage && bViewportHovered && !bViewportNavigating && !DocumentActions.IsBusy() && !Interaction.IsDragging())
+                {
+                    bPendingViewportPick = false;
+                    AssetPanel.Drop(Session, FrameScheduler, CamState, LocalX, LocalY);
+                }
                 const FSceneEntityId SelectedId = Session.GetSelectedEntity();
 
                 if (Interaction.IsDragging())
@@ -966,25 +1221,22 @@ private:
                     FTransform UpdatedLocal;
                     if (Interaction.UpdateDrag(*Scene, SelectedId, CamState, LocalX, LocalY, UpdatedLocal))
                     {
-                        static_cast<void>(Session.SetEntityTransform(SelectedId, UpdatedLocal));
+                        if (!Session.SetEntityTransform(SelectedId, UpdatedLocal, EEditorEditMode::Continuous))
+                        {
+                            SetDocumentStatus("Invalid transform. Check camera scale and mesh bounds.", true);
+                        }
                     }
-                    if (ImGuiBridge.WasLeftMouseReleased() || !ImGuiBridge.IsLeftMouseDown())
+                    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
                     {
                         FSceneEntityId DragId;
                         FTransform BeforeT, AfterT;
-                        if (Interaction.EndDrag(DragId, BeforeT, AfterT))
-                        {
-                            const char* Desc = "Gizmo Transform";
-                            if (Interaction.GetMode() == EEditorGizmoMode::Translate) Desc = "Gizmo Translate";
-                            else if (Interaction.GetMode() == EEditorGizmoMode::Rotate) Desc = "Gizmo Rotate";
-                            else if (Interaction.GetMode() == EEditorGizmoMode::Scale) Desc = "Gizmo Scale";
-                            Session.RecordTransformChange(DragId, BeforeT, AfterT, Desc);
-                        }
+                        static_cast<void>(Interaction.EndDrag(DragId, BeforeT, AfterT));
+                        Session.FinishEdit();
                     }
                 }
                 else if (bPendingViewportPick)
                 {
-                    if (ImGuiBridge.WasLeftMouseReleased() || !ImGuiBridge.IsLeftMouseDown())
+                    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
                     {
                         bPendingViewportPick = false;
                         const float Dx = MouseX - PickPressMouseX;
@@ -1006,7 +1258,7 @@ private:
                 else if (bViewportHovered && bInImage && !bViewportNavigating)
                 {
                     Interaction.UpdateHover(*Scene, SelectedId, CamState, LocalX, LocalY);
-                    if (ImGuiBridge.WasLeftMousePressed())
+                    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
                     {
                         if (!Interaction.BeginDrag(*Scene, SelectedId, CamState, LocalX, LocalY))
                         {
@@ -1025,148 +1277,6 @@ private:
         ImGui::End();
     }
 
-    void DrawEntityTreeNode(const FScene& Scene, FEntity Entity, FSceneEntityId EntityId) noexcept
-    {
-        const FWorld& World = Scene.GetWorld();
-        const auto AllEntities = Scene.GetEntities();
-        const auto AllIds = Scene.GetEntityIds();
-
-        bool bHasChildren = false;
-        for (std::size_t Index = 0; Index < AllEntities.Size(); ++Index)
-        {
-            FEntity Parent;
-            if (World.IsAlive(AllEntities[Index]) && World.TryGetTransformParent(AllEntities[Index], Parent) && Parent == Entity)
-            {
-                bHasChildren = true;
-                break;
-            }
-        }
-
-        const char* Tag = "Entity";
-        const char* DebugName = nullptr;
-        if (const auto* Meshes = World.GetMeshComponents())
-        {
-            if (const auto* Comp = World.GetComponent(*Meshes, Entity))
-            {
-                Tag = "Mesh";
-                if (!Comp->DebugName.IsEmpty()) DebugName = Comp->DebugName.Data();
-            }
-        }
-        if (const auto* Cameras = World.GetCameraComponents())
-        {
-            if (const auto* Comp = World.GetComponent(*Cameras, Entity))
-            {
-                Tag = "Camera";
-                if (!Comp->DebugName.IsEmpty()) DebugName = Comp->DebugName.Data();
-            }
-        }
-        if (const auto* Lights = World.GetDirectionalLightComponents())
-        {
-            if (World.GetComponent(*Lights, Entity) != nullptr)
-            {
-                Tag = "DirectionalLight";
-            }
-        }
-        if (const auto* SkyAtmos = World.GetSkyAtmosphereComponents())
-        {
-            if (World.GetComponent(*SkyAtmos, Entity) != nullptr)
-            {
-                Tag = "SkyAtmosphere";
-            }
-        }
-        if (const auto* SkyLights = World.GetSkyLightComponents())
-        {
-            if (World.GetComponent(*SkyLights, Entity) != nullptr)
-            {
-                Tag = "SkyLight";
-            }
-        }
-
-        const String IdText = EntityId.ToString();
-        char Label[256];
-        if (DebugName != nullptr)
-        {
-            std::snprintf(Label, sizeof(Label), "[%s] %s##%s", Tag, DebugName, IdText.Data());
-        }
-        else
-        {
-            std::snprintf(Label, sizeof(Label), "[%s] %.8s##%s", Tag, IdText.Data(), IdText.Data());
-        }
-
-        ImGuiTreeNodeFlags Flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_DefaultOpen;
-        if (!bHasChildren)
-        {
-            Flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
-        }
-        if (Session.GetSelectedEntity() == EntityId)
-        {
-            Flags |= ImGuiTreeNodeFlags_Selected;
-        }
-
-        const bool bOpened = ImGui::TreeNodeEx(Label, Flags);
-        if (ImGui::IsItemClicked())
-        {
-            Session.SelectEntity(EntityId);
-        }
-
-        if (bHasChildren && bOpened)
-        {
-            for (std::size_t Index = 0; Index < AllEntities.Size(); ++Index)
-            {
-                FEntity Parent;
-                if (World.IsAlive(AllEntities[Index]) && World.TryGetTransformParent(AllEntities[Index], Parent) && Parent == Entity)
-                {
-                    DrawEntityTreeNode(Scene, AllEntities[Index], AllIds[Index]);
-                }
-            }
-            ImGui::TreePop();
-        }
-    }
-
-    void BuildOutlinerPanel() noexcept
-    {
-        if (ImGui::Begin("Scene Outliner", &bShowOutlinerPanel))
-        {
-            if (ImGui::Button("+ Create Empty"))
-            {
-                static_cast<void>(Session.CreateEmptyEntity());
-            }
-            ImGui::SameLine();
-            const bool bHasSelection = Session.GetSelectedEntity().IsValid();
-            ImGui::BeginDisabled(!bHasSelection);
-            if (ImGui::Button("Delete Selected"))
-            {
-                static_cast<void>(Session.DeleteSelectedEntity());
-            }
-            ImGui::EndDisabled();
-            ImGui::Separator();
-
-            if (const FScene* const Scene = Session.GetScene())
-            {
-                const FWorld& World = Scene->GetWorld();
-                const auto Entities = Scene->GetEntities();
-                const auto Ids = Scene->GetEntityIds();
-                for (std::size_t Index = 0; Index < Entities.Size(); ++Index)
-                {
-                    if (!World.IsAlive(Entities[Index]))
-                    {
-                        continue;
-                    }
-                    FEntity Parent;
-                    if (!World.TryGetTransformParent(Entities[Index], Parent) || !World.IsAlive(Parent))
-                    {
-                        DrawEntityTreeNode(*Scene, Entities[Index], Ids[Index]);
-                    }
-                }
-            }
-            else
-            {
-                ImGui::TextDisabled("No active scene.");
-            }
-        }
-        ImGui::End();
-    }
-
     void BuildInspectorPanel() noexcept
     {
         if (ImGui::Begin("Inspector", &bShowInspectorPanel))
@@ -1176,413 +1286,34 @@ private:
             FEntity Entity;
             if (Scene == nullptr || !SelectedId.IsValid() || !Scene->TryFindEntity(SelectedId, Entity) || !Scene->GetWorld().IsAlive(Entity))
             {
+                ComponentPanel.Reset();
                 ImGui::TextDisabled("Select an entity in the Scene Outliner.");
                 ImGui::End();
                 return;
             }
 
-            if (InspectorEditEntity != SelectedId)
+            if (Session.IsPlaying())
             {
-                InspectorEditEntity = SelectedId;
-                bEditingTransform = false;
-                bEditingLight = false;
-                bEditingCamera = false;
-                bEditingSkyAtmosphere = false;
-                bEditingSkyLight = false;
-                bEditingMaterial = false;
+                ImGui::TextColored(ImVec4(0.38f, 0.92f, 0.70f, 1.0f), "Runtime properties  /  Read only");
+                ImGui::TextDisabled("%s", SelectedId.ToString().Data());
+                ImGui::Separator();
+                static_cast<void>(InspectorPanel.Draw(Session, SelectedId, FrameScheduler));
+                ImGui::End();
+                return;
             }
-
-            const FWorld& World = Scene->GetWorld();
             const String IdStr = SelectedId.ToString();
-            ImGui::Text("Entity UUID");
+            HierarchyPanel.DrawInspector(Session, Entity);
             ImGui::TextDisabled("%s", IdStr.Data());
+            const auto Feedback = ComponentPanel.Draw(Session, FrameScheduler, SelectedId, Entity);
+            if (Feedback.Message)
+            {
+                SetDocumentStatus(Feedback.Message, Feedback.bError);
+            }
             ImGui::Separator();
 
-            // Transform
-            FTransform Transform;
-            if (World.TryGetLocalTransform(Entity, Transform) && ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen))
+            if (const char* Error = InspectorPanel.Draw(Session, SelectedId, FrameScheduler))
             {
-                const FTransform PreTransform = Transform;
-                bool bChanged = false;
-                bool bActivated = false;
-                bool bDeactivated = false;
-
-                float Pos[3] = {Transform.Translation[0], Transform.Translation[1], Transform.Translation[2]};
-                if (ImGui::DragFloat3("Translation", Pos, 0.05f))
-                {
-                    Transform.Translation = Math::Vector3f(Pos[0], Pos[1], Pos[2]);
-                    bChanged = true;
-                }
-                bActivated |= ImGui::IsItemActivated();
-                bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                Math::Vector3f Euler = QuaternionToEulerDegrees(Transform.Rotation);
-                float Rot[3] = {Euler[0], Euler[1], Euler[2]};
-                if (ImGui::DragFloat3("Rotation (deg)", Rot, 0.5f))
-                {
-                    Transform.Rotation = EulerDegreesToQuaternion(Math::Vector3f(Rot[0], Rot[1], Rot[2]));
-                    bChanged = true;
-                }
-                bActivated |= ImGui::IsItemActivated();
-                bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                float Scale[3] = {Transform.Scale[0], Transform.Scale[1], Transform.Scale[2]};
-                if (ImGui::DragFloat3("Scale", Scale, 0.02f, 0.001f, 1000.0f))
-                {
-                    Transform.Scale = Math::Vector3f(Scale[0], Scale[1], Scale[2]);
-                    bChanged = true;
-                }
-                bActivated |= ImGui::IsItemActivated();
-                bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                if ((bActivated || bChanged) && !bEditingTransform)
-                {
-                    bEditingTransform = true;
-                    TransformBeforeEdit = PreTransform;
-                }
-                if (bChanged)
-                {
-                    static_cast<void>(Session.SetEntityTransform(SelectedId, Transform));
-                }
-                if (bEditingTransform && bDeactivated)
-                {
-                    Session.RecordTransformChange(SelectedId, TransformBeforeEdit, Transform, "Inspector Transform");
-                    bEditingTransform = false;
-                }
-            }
-
-            // Directional Light
-            if (const auto* Lights = World.GetDirectionalLightComponents())
-            {
-                if (const auto* LightPtr = World.GetComponent(*Lights, Entity))
-                {
-                    if (ImGui::CollapsingHeader("Directional Light", ImGuiTreeNodeFlags_DefaultOpen))
-                    {
-                        const FWorldDirectionalLightComponent PreLight = *LightPtr;
-                        FWorldDirectionalLightComponent Light = *LightPtr;
-                        bool bChanged = false;
-                        bool bActivated = false;
-                        bool bDeactivated = false;
-
-                        bChanged |= ImGui::Checkbox("Active##Light", &Light.bActive);
-                        bActivated |= ImGui::IsItemActivated();
-                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                        float Dir[3] = {Light.Direction[0], Light.Direction[1], Light.Direction[2]};
-                        if (ImGui::DragFloat3("Direction", Dir, 0.02f, -10.0f, 10.0f))
-                        {
-                            Light.Direction = Math::Vector3f(Dir[0], Dir[1], Dir[2]);
-                            bChanged = true;
-                        }
-                        bActivated |= ImGui::IsItemActivated();
-                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                        float Color[3] = {Light.Color[0], Light.Color[1], Light.Color[2]};
-                        if (ImGui::ColorEdit3("Color##Light", Color))
-                        {
-                            Light.Color = Math::Vector3f(Color[0], Color[1], Color[2]);
-                            bChanged = true;
-                        }
-                        bActivated |= ImGui::IsItemActivated();
-                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                        bChanged |= ImGui::DragFloat("Intensity", &Light.Intensity, 0.05f, 0.0f, 100.0f);
-                        bActivated |= ImGui::IsItemActivated();
-                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                        if ((bActivated || bChanged) && !bEditingLight)
-                        {
-                            bEditingLight = true;
-                            LightBeforeEdit = PreLight;
-                        }
-                        if (bChanged)
-                        {
-                            static_cast<void>(Session.SetEntityDirectionalLight(SelectedId, Light));
-                        }
-                        if (bEditingLight && bDeactivated)
-                        {
-                            Session.RecordDirectionalLightChange(SelectedId, LightBeforeEdit, Light);
-                            bEditingLight = false;
-                        }
-                    }
-                }
-            }
-
-            // Sky Atmosphere
-            if (const auto* SkyAtmos = World.GetSkyAtmosphereComponents())
-            {
-                if (const auto* AtmoPtr = World.GetComponent(*SkyAtmos, Entity))
-                {
-                    if (ImGui::CollapsingHeader("Sky Atmosphere", ImGuiTreeNodeFlags_DefaultOpen))
-                    {
-                        const FWorldSkyAtmosphereComponent PreAtmo = *AtmoPtr;
-                        FWorldSkyAtmosphereComponent Atmo = *AtmoPtr;
-                        bool bChanged = false;
-                        bool bActivated = false;
-                        bool bDeactivated = false;
-
-                        bChanged |= ImGui::Checkbox("Active##SkyAtmo", &Atmo.bActive);
-                        bActivated |= ImGui::IsItemActivated();
-                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                        bChanged |= ImGui::SliderFloat("Sky Luminance", &Atmo.SkyLuminanceFactor, 0.0f, 8.0f);
-                        bActivated |= ImGui::IsItemActivated();
-                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                        bChanged |= ImGui::SliderFloat("Sun Disc Intensity", &Atmo.SunDiscIntensity, 0.0f, 64.0f);
-                        bActivated |= ImGui::IsItemActivated();
-                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                        bChanged |= ImGui::SliderFloat("Mie Anisotropy", &Atmo.MieAnisotropy, -0.95f, 0.95f);
-                        bActivated |= ImGui::IsItemActivated();
-                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                        bChanged |= ImGui::DragFloat("Atmosphere Height (km)", &Atmo.AtmosphereHeightKm, 1.0f, 1.0f, 200.0f);
-                        bActivated |= ImGui::IsItemActivated();
-                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                        float Rayleigh[3] = {Atmo.RayleighScattering[0], Atmo.RayleighScattering[1], Atmo.RayleighScattering[2]};
-                        if (ImGui::DragFloat3("Rayleigh Scattering", Rayleigh, 0.0005f, 0.0f, 1.0f, "%.5f"))
-                        {
-                            Atmo.RayleighScattering = Math::Vector3f(Rayleigh[0], Rayleigh[1], Rayleigh[2]);
-                            bChanged = true;
-                        }
-                        bActivated |= ImGui::IsItemActivated();
-                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                        float Mie[3] = {Atmo.MieScattering[0], Atmo.MieScattering[1], Atmo.MieScattering[2]};
-                        if (ImGui::DragFloat3("Mie Scattering", Mie, 0.0005f, 0.0f, 1.0f, "%.5f"))
-                        {
-                            Atmo.MieScattering = Math::Vector3f(Mie[0], Mie[1], Mie[2]);
-                            bChanged = true;
-                        }
-                        bActivated |= ImGui::IsItemActivated();
-                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                        float Ground[3] = {Atmo.GroundAlbedo[0], Atmo.GroundAlbedo[1], Atmo.GroundAlbedo[2]};
-                        if (ImGui::ColorEdit3("Ground Albedo", Ground))
-                        {
-                            Atmo.GroundAlbedo = Math::Vector3f(Ground[0], Ground[1], Ground[2]);
-                            bChanged = true;
-                        }
-                        bActivated |= ImGui::IsItemActivated();
-                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                        if ((bActivated || bChanged) && !bEditingSkyAtmosphere)
-                        {
-                            bEditingSkyAtmosphere = true;
-                            SkyAtmosphereBeforeEdit = PreAtmo;
-                        }
-                        if (bChanged)
-                        {
-                            static_cast<void>(Session.SetEntitySkyAtmosphere(SelectedId, Atmo));
-                        }
-                        if (bEditingSkyAtmosphere && bDeactivated)
-                        {
-                            Session.RecordSkyAtmosphereChange(SelectedId, SkyAtmosphereBeforeEdit, Atmo);
-                            bEditingSkyAtmosphere = false;
-                        }
-                    }
-                }
-            }
-
-            // Sky Light (IBL)
-            if (const auto* SkyLights = World.GetSkyLightComponents())
-            {
-                if (const auto* SkyLightPtr = World.GetComponent(*SkyLights, Entity))
-                {
-                    if (ImGui::CollapsingHeader("Sky Light (IBL)", ImGuiTreeNodeFlags_DefaultOpen))
-                    {
-                        const FWorldSkyLightComponent PreSkyLight = *SkyLightPtr;
-                        FWorldSkyLightComponent SkyLight = *SkyLightPtr;
-                        bool bChanged = false;
-                        bool bActivated = false;
-                        bool bDeactivated = false;
-
-                        bChanged |= ImGui::Checkbox("Active##SkyLight", &SkyLight.bActive);
-                        bActivated |= ImGui::IsItemActivated();
-                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                        const char* ModeLabels[] = {"Capture Atmosphere", "Specified Color"};
-                        int ModeIndex = SkyLight.SourceMode == ESkyLightSourceMode::SpecifiedColor ? 1 : 0;
-                        if (ImGui::Combo("Source Mode", &ModeIndex, ModeLabels, 2))
-                        {
-                            SkyLight.SourceMode = ModeIndex == 1 ? ESkyLightSourceMode::SpecifiedColor : ESkyLightSourceMode::CaptureAtmosphere;
-                            bChanged = true;
-                            bDeactivated = true;
-                        }
-                        bActivated |= ImGui::IsItemActivated();
-                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                        float Tint[3] = {SkyLight.TintColor[0], SkyLight.TintColor[1], SkyLight.TintColor[2]};
-                        if (ImGui::ColorEdit3("Tint Color", Tint))
-                        {
-                            SkyLight.TintColor = Math::Vector3f(Tint[0], Tint[1], Tint[2]);
-                            bChanged = true;
-                        }
-                        bActivated |= ImGui::IsItemActivated();
-                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                        bChanged |= ImGui::SliderFloat("Intensity##SkyLight", &SkyLight.Intensity, 0.0f, 8.0f);
-                        bActivated |= ImGui::IsItemActivated();
-                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                        bChanged |= ImGui::SliderFloat("Lower Hemisphere", &SkyLight.LowerHemisphereLuminance, 0.0f, 1.0f);
-                        bActivated |= ImGui::IsItemActivated();
-                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                        if ((bActivated || bChanged) && !bEditingSkyLight)
-                        {
-                            bEditingSkyLight = true;
-                            SkyLightBeforeEdit = PreSkyLight;
-                        }
-                        if (bChanged)
-                        {
-                            static_cast<void>(Session.SetEntitySkyLight(SelectedId, SkyLight));
-                        }
-                        if (bEditingSkyLight && bDeactivated)
-                        {
-                            Session.RecordSkyLightChange(SelectedId, SkyLightBeforeEdit, SkyLight);
-                            bEditingSkyLight = false;
-                        }
-                    }
-                }
-            }
-
-            // Camera
-            if (const auto* Cameras = World.GetCameraComponents())
-            {
-                if (const auto* CamPtr = World.GetComponent(*Cameras, Entity))
-                {
-                    if (ImGui::CollapsingHeader("Camera", ImGuiTreeNodeFlags_DefaultOpen))
-                    {
-                        const FWorldCameraComponent PreCam = *CamPtr;
-                        FWorldCameraComponent Cam = *CamPtr;
-                        bool bChanged = false;
-                        bool bActivated = false;
-                        bool bDeactivated = false;
-
-                        bChanged |= ImGui::Checkbox("Active##Cam", &Cam.bActive);
-                        bActivated |= ImGui::IsItemActivated();
-                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                        float FovDeg = Cam.VerticalFieldOfViewRadians * RadToDeg;
-                        if (ImGui::SliderFloat("Vertical FOV (deg)", &FovDeg, 15.0f, 120.0f))
-                        {
-                            Cam.VerticalFieldOfViewRadians = FovDeg * DegToRad;
-                            bChanged = true;
-                        }
-                        bActivated |= ImGui::IsItemActivated();
-                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                        bChanged |= ImGui::DragFloat("Near Plane", &Cam.NearPlane, 0.01f, 0.001f, 100.0f);
-                        bActivated |= ImGui::IsItemActivated();
-                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                        bChanged |= ImGui::DragFloat("Far Plane", &Cam.FarPlane, 1.0f, Cam.NearPlane + 0.1f, 100000.0f);
-                        bActivated |= ImGui::IsItemActivated();
-                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                        bChanged |= ImGui::InputInt("Priority", &Cam.Priority);
-                        bActivated |= ImGui::IsItemActivated();
-                        bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                        if ((bActivated || bChanged) && !bEditingCamera)
-                        {
-                            bEditingCamera = true;
-                            CameraBeforeEdit = PreCam;
-                        }
-                        if (bChanged)
-                        {
-                            static_cast<void>(Session.SetEntityCamera(SelectedId, Cam));
-                        }
-                        if (bEditingCamera && bDeactivated)
-                        {
-                            Session.RecordCameraChange(SelectedId, CameraBeforeEdit, Cam);
-                            bEditingCamera = false;
-                        }
-                    }
-                }
-            }
-
-            // Mesh + Live PBR Material Factors
-            FEditorMaterialView MatView;
-            if (Session.TryGetEntityMaterialView(SelectedId, MatView) && MatView.bValid)
-            {
-                if (ImGui::CollapsingHeader("Mesh & PBR Material", ImGuiTreeNodeFlags_DefaultOpen))
-                {
-                    ImGui::TextDisabled("Mesh:     %s", MatView.MeshId.ToString().Data());
-                    ImGui::TextDisabled("Material: %s", MatView.MaterialId.ToString().Data());
-                    ImGui::Separator();
-
-                    const FMaterialPBRFactors PreFactors = MatView.CurrentFactors;
-                    FMaterialPBRFactors Factors = MatView.CurrentFactors;
-                    bool bMatChanged = false;
-                    bool bActivated = false;
-                    bool bDeactivated = false;
-
-                    float BaseColor[3] = {Factors.BaseColor[0], Factors.BaseColor[1], Factors.BaseColor[2]};
-                    if (ImGui::ColorEdit3("BaseColor", BaseColor))
-                    {
-                        Factors.BaseColor = Math::Vector3f(BaseColor[0], BaseColor[1], BaseColor[2]);
-                        bMatChanged = true;
-                    }
-                    bActivated |= ImGui::IsItemActivated();
-                    bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                    bMatChanged |= ImGui::SliderFloat("Metallic", &Factors.MetallicFactor, 0.0f, 1.0f);
-                    bActivated |= ImGui::IsItemActivated();
-                    bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                    bMatChanged |= ImGui::SliderFloat("Roughness", &Factors.RoughnessFactor, 0.0f, 1.0f);
-                    bActivated |= ImGui::IsItemActivated();
-                    bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                    bMatChanged |= ImGui::SliderFloat("Normal Scale", &Factors.NormalScale, 0.0f, 4.0f);
-                    bActivated |= ImGui::IsItemActivated();
-                    bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                    bMatChanged |= ImGui::SliderFloat("Occlusion", &Factors.OcclusionStrength, 0.0f, 1.0f);
-                    bActivated |= ImGui::IsItemActivated();
-                    bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                    float Emissive[3] = {Factors.EmissiveFactor[0], Factors.EmissiveFactor[1], Factors.EmissiveFactor[2]};
-                    if (ImGui::DragFloat3("Emissive", Emissive, 0.05f, 0.0f, 50.0f))
-                    {
-                        Factors.EmissiveFactor = Math::Vector3f(Emissive[0], Emissive[1], Emissive[2]);
-                        bMatChanged = true;
-                    }
-                    bActivated |= ImGui::IsItemActivated();
-                    bDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
-
-                    if ((bActivated || bMatChanged) && !bEditingMaterial)
-                    {
-                        bEditingMaterial = true;
-                        MaterialBeforeEdit = PreFactors;
-                    }
-                    if (bMatChanged)
-                    {
-                        static_cast<void>(Session.UpdateEntityMaterialPBRFactors(SelectedId, Factors, &FrameScheduler));
-                    }
-                    if (bEditingMaterial && bDeactivated)
-                    {
-                        Session.RecordMaterialPBRChange(SelectedId, MaterialBeforeEdit, Factors, "Inspector Material PBR");
-                        bEditingMaterial = false;
-                    }
-                    if (ImGui::Button("Reset to Asset Defaults"))
-                    {
-                        const FMaterialPBRFactors BeforeReset = MatView.CurrentFactors;
-                        if (Session.ResetEntityMaterialPBRFactors(SelectedId, &FrameScheduler))
-                        {
-                            FEditorMaterialView AfterReset;
-                            if (Session.TryGetEntityMaterialView(SelectedId, AfterReset) && AfterReset.bValid)
-                            {
-                                Session.RecordMaterialPBRChange(SelectedId, BeforeReset, AfterReset.CurrentFactors, "Reset Material PBR");
-                            }
-                            bEditingMaterial = false;
-                        }
-                    }
-                }
+                SetDocumentStatus(Error, true);
             }
         }
         ImGui::End();
@@ -1592,43 +1323,36 @@ private:
     {
         if (ImGui::Begin("Content / Assets", &bShowContentPanel))
         {
-            ImGui::Text("Active Sample: %s", GetEditorSampleDisplayName(Session.GetActiveSample()));
+            if (Session.IsPlaying())
+            {
+                ImGui::TextUnformatted("Asset editing is unavailable during Play.");
+                ImGui::TextDisabled("Stop (Esc) to place assets or change the scene.");
+                ImGui::End();
+                return;
+            }
+            ImGui::Text("Assets: %s", GetEditorSampleDisplayName(Session.GetActiveSample()));
             ImGui::SameLine();
-            if (ImGui::Button("Reload Scene (F5)")) bPendingReload = true;
+            ImGui::BeginDisabled(!Session.CanReload());
+            if (ImGui::Button("Reload Scene (F5)")) RequestDocument(EEditorDocumentAction::Reload);
+            ImGui::EndDisabled();
             ImGui::SameLine();
-            if (ImGui::Button("Refresh Generation (F6)")) bPendingRefresh = true;
+            ImGui::BeginDisabled(!Session.CanRefresh());
+            if (ImGui::Button("Refresh Generation (F6)")) RequestDocument(EEditorDocumentAction::Refresh);
+            ImGui::EndDisabled();
             ImGui::SameLine();
             if (ImGui::Button("Preview Shader (F7)")) bPendingShaderPreview = true;
 
-            ImGui::TextDisabled("Scene: %s", Session.GetActiveScenePath().Data());
-            if (Session.GetActiveGeneration().IsValid())
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Details")) ImGui::OpenPopup("AssetDetails");
+            if (ImGui::BeginPopup("AssetDetails"))
             {
-                ImGui::TextDisabled("Generation: %s", Session.GetActiveGeneration().ToString().Data());
+                ImGui::Text("Scene: %s", Session.CanReload() ? Session.GetActiveScenePath().Data() : "Untitled");
+                if (Session.GetActiveGeneration().IsValid())
+                    ImGui::Text("Generation: %s", Session.GetActiveGeneration().ToString().Data());
+                ImGui::Text("GPU Texture Uploads: %zu", Session.GetTextureUploadCount());
+                ImGui::EndPopup();
             }
-            ImGui::TextDisabled("GPU Texture Uploads: %zu", Session.GetTextureUploadCount());
-            ImGui::Separator();
-
-            Session.CollectCatalogItems(CachedCatalogItems);
-            if (ImGui::BeginTable("CatalogTable", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable))
-            {
-                ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 80.0f);
-                ImGui::TableSetupColumn("Asset Path", ImGuiTableColumnFlags_WidthStretch);
-                ImGui::TableSetupColumn("UUID", ImGuiTableColumnFlags_WidthFixed, 260.0f);
-                ImGui::TableHeadersRow();
-                for (std::size_t Index = 0; Index < CachedCatalogItems.Size(); ++Index)
-                {
-                    const FEditorCatalogItem& Item = CachedCatalogItems[Index];
-                    ImGui::TableNextRow();
-                    ImGui::TableSetColumnIndex(0);
-                    ImGui::TextUnformatted(GetAssetTypeLabel(Item.Type));
-                    ImGui::TableSetColumnIndex(1);
-                    ImGui::TextUnformatted(Item.Path.Data());
-                    ImGui::TableSetColumnIndex(2);
-                    const String IdStr = Item.Id.ToString();
-                    ImGui::TextDisabled("%s", IdStr.Data());
-                }
-                ImGui::EndTable();
-            }
+            AssetPanel.Draw(Session, FrameScheduler);
         }
         ImGui::End();
     }
@@ -1712,17 +1436,23 @@ private:
             FWorldRenderSnapshot RenderSnapshot;
             FWorldRenderSnapshotBuildReport SnapshotReport;
             const FSceneRenderTargetDesc VpDesc = Renderer.GetViewportDesc();
-            if (Session.BuildRenderSnapshot(ScheduledFrame.GetFrameIndex(), VpDesc.Width, VpDesc.Height, RenderSnapshot, &SnapshotReport) != EWorldRenderSnapshotBuildResult::Success)
+            const bool bWasPlaying = Session.IsPlaying();
+            const auto BuildSnapshot = [&]() {
+                return Session.BuildRenderSnapshot(ScheduledFrame.GetFrameIndex(), VpDesc.Width, VpDesc.Height, RenderSnapshot, &SnapshotReport);
+            };
+            if (BuildSnapshot() != EWorldRenderSnapshotBuildResult::Success)
             {
-                LE_LOG(LogEditorView, Error, "Editor World snapshot build failed: Result={} MeshIndex={}.",
+                LE_LOG(LogEditorView, Error, "World snapshot build failed: Result={} MeshIndex={}.",
                        static_cast<uint32>(SnapshotReport.Result), SnapshotReport.MeshIndex);
-                return ERenderFrameRecordResult::Error;
+                if (!bWasPlaying) return ERenderFrameRecordResult::Error;
+                ReturnToEdit(true);
+                if (BuildSnapshot() != EWorldRenderSnapshotBuildResult::Success) return ERenderFrameRecordResult::Error;
             }
 
             OverlayDrawList.Clear();
             FEditorViewportCameraState CamState;
             if (const FScene* const Scene = Session.GetScene();
-                Scene != nullptr && Session.BuildViewportCameraState(VpDesc.Width, VpDesc.Height, CamState))
+                !Session.IsPlaying() && Scene != nullptr && Session.BuildViewportCameraState(VpDesc.Width, VpDesc.Height, CamState))
             {
                 Session.GetViewportInteraction().BuildOverlayDrawList(
                     *Scene, Session.GetAssetRegistry(), Session.GetSelectedEntity(), CamState, OverlayDrawList);
@@ -1776,37 +1506,23 @@ private:
     float SmoothedFps = 0.0f;
     float SmoothedFrameMs = 0.0f;
 
-    Array<FEditorCatalogItem> CachedCatalogItems;
+    FEditorComponentPanel ComponentPanel;
+    FEditorInspectorPanel InspectorPanel;
+    FEditorHierarchyPanel HierarchyPanel;
+    FEditorAssetPanel AssetPanel;
     Array<FEditorLogRecord> CachedLogRecords;
     uint64 CachedLogRevision = 0;
     String StatusBanner;
     bool bStatusBannerError = false;
 
     EEditorSampleKind PendingSample = EEditorSampleKind::Lantern;
-    bool bPendingSampleSwitch = false;
-    bool bPendingReload = false;
-    bool bPendingRefresh = false;
-    bool bPendingSave = false;
+    FEditorDocumentActions DocumentActions;
     bool bPendingShaderPreview = false;
     bool bPendingUndo = false;
     bool bPendingRedo = false;
     bool bPendingViewportPick = false;
     float PickPressMouseX = 0.0f;
     float PickPressMouseY = 0.0f;
-
-    FSceneEntityId InspectorEditEntity;
-    bool bEditingTransform = false;
-    FTransform TransformBeforeEdit;
-    bool bEditingLight = false;
-    FWorldDirectionalLightComponent LightBeforeEdit;
-    bool bEditingCamera = false;
-    FWorldCameraComponent CameraBeforeEdit;
-    bool bEditingSkyAtmosphere = false;
-    FWorldSkyAtmosphereComponent SkyAtmosphereBeforeEdit;
-    bool bEditingSkyLight = false;
-    FWorldSkyLightComponent SkyLightBeforeEdit;
-    bool bEditingMaterial = false;
-    FMaterialPBRFactors MaterialBeforeEdit;
 
     bool bShowViewportPanel = true;
     bool bShowOutlinerPanel = true;

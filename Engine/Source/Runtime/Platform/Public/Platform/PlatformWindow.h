@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Containers/String.h"
 #include "Containers/StringView.h"
 #include "Memory/UniquePtr.h"
 #include "Platform/PlatformEvents.h"
@@ -8,6 +9,9 @@
 
 namespace LE
 {
+
+enum class EPlatformFileDialog : uint8 { Open, Save };
+enum class EPlatformFileDialogResult : uint8 { Selected, Cancelled, Failed };
 
 struct FPlatformWindowDesc
 {
@@ -37,6 +41,15 @@ public:
     virtual FPlatformWindowSize GetSize() const noexcept = 0;
     virtual bool IsMinimized() const noexcept = 0;
     virtual bool IsCloseRequested() const noexcept = 0;
+    // A close request can only be withdrawn while the native window is still alive.
+    virtual bool CancelCloseRequest() noexcept { return false; }
+    // Returns an absolute UTF-8 path on success. Save asks before replacing a file.
+    virtual EPlatformFileDialogResult ChooseJsonFile(EPlatformFileDialog, String&) noexcept
+    {
+        return EPlatformFileDialogResult::Failed;
+    }
+    // Optional absolute UTF-8 directory for installed system fonts.
+    virtual bool TryGetSystemFontDirectory(String&) const noexcept { return false; }
     virtual void SetMouseCapture(bool /*bCapture*/) {}
 
 protected:

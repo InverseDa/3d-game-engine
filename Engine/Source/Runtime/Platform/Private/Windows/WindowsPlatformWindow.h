@@ -25,6 +25,9 @@ public:
     FPlatformWindowSize GetSize() const noexcept override { return {Width, Height}; }
     bool IsMinimized() const noexcept override { return bMinimized; }
     bool IsCloseRequested() const noexcept override { return bCloseRequested; }
+    bool CancelCloseRequest() noexcept override;
+    EPlatformFileDialogResult ChooseJsonFile(EPlatformFileDialog Mode, String& OutPath) noexcept override;
+    bool TryGetSystemFontDirectory(String& OutPath) const noexcept override;
     void SetMouseCapture(bool bCapture) override;
 
 private:
@@ -37,6 +40,7 @@ private:
     void HandleMousePosition(LPARAM LParam);
     void HandleMouseWheel(WPARAM WParam, bool bHorizontal);
     void HandleChar(WPARAM WParam);
+    uint32 PendingHighSurrogate = 0;
     void RegisterRawMouse();
     void UnregisterRawMouse();
     void HandleRawMouse(HRAWINPUT Input);

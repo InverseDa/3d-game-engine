@@ -1,6 +1,7 @@
 #pragma once
 
-#include "Asset/AssetTypes.h"
+#include "Asset/RenderAssetTypes.h"
+#include "Asset/MaterialParameters.h"
 #include "CoreMinimal.h"
 
 #include <cmath>
@@ -104,6 +105,8 @@ struct FRenderMeshProxy : public FRenderPrimitive
     const FMaterialAsset* Material = nullptr;
     uint64 SortKey = 0;
     FAssetId MaterialAssetId;
+    FMaterialAssetHandle MaterialHandle;
+    FMaterialOverrides MaterialOverrides;
 };
 
 struct FRenderShadowCaster

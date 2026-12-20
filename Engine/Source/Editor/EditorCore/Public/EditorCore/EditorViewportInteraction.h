@@ -56,6 +56,7 @@ class EDITORCORE_API FEditorViewportInteraction final
 {
 public:
     static bool TryBuildViewportRay(const FEditorViewportCameraState& Camera, float LocalMouseX, float LocalMouseY, FEditorRay& OutRay) noexcept;
+    static bool TryPlacementPoint(const FEditorViewportCameraState& Camera, float X, float Y, Math::Vector3f& OutPosition) noexcept;
     static bool TryProjectWorldPoint(const FEditorViewportCameraState& Camera, const Math::Vector3f& WorldPoint, Math::Vector2f& OutPixel) noexcept;
     static bool TryInvertAffineMatrix(const Math::Matrix4f& Matrix, Math::Matrix4f& OutInverse) noexcept;
     static bool TryIntersectRayAABB(const FEditorRay& Ray, const FRenderBounds& Bounds, float& OutDistance) noexcept;

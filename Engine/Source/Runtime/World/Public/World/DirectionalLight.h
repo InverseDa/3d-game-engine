@@ -5,6 +5,8 @@
 namespace LE
 {
 
+inline constexpr float MaxDirectionalLightIntensity = 16.0f;
+
 enum class EDirectionalLightParameterError : uint8
 {
     None,

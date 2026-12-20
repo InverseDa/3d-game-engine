@@ -59,6 +59,7 @@ int RunBasePassTests();
 bool RunCanvasPassTests();
 bool RunPlatformInputTests();
 bool RunEditorCoreTests();
+bool RunEditorMeshTests(FRenderFrameScheduler& Scheduler, FSceneRenderer& Renderer);
 bool RunDemoCameraNavigationTests();
 }
 
@@ -3162,6 +3163,11 @@ int main(const int ArgCount, char** Arguments)
     FailureCount += LE::RunCanvasPassTests() ? 0 : 1;
     FailureCount += LE::RunPlatformInputTests() ? 0 : 1;
     FailureCount += LE::RunEditorCoreTests() ? 0 : 1;
+    {
+        FScenePipelineFixture Fixture;
+        FailureCount += Expect(Fixture.Initialize() && LE::RunEditorMeshTests(Fixture.Frame.Scheduler, Fixture.Renderer),
+                               "Editor mesh and material authoring");
+    }
     FailureCount += LE::RunDemoCameraNavigationTests() ? 0 : 1;
     FailureCount += RunOwnershipTests();
     FailureCount += RunFunctionTests();

@@ -31,6 +31,26 @@ inline bool IsFinite(double Value) noexcept
     return std::isfinite(Value);
 }
 
+inline float Sin(float Radians) noexcept
+{
+    return std::sin(Radians);
+}
+
+inline float Cos(float Radians) noexcept
+{
+    return std::cos(Radians);
+}
+
+inline float Asin(float Value) noexcept
+{
+    return std::asin(Value);
+}
+
+inline float Atan2(float Y, float X) noexcept
+{
+    return std::atan2(Y, X);
+}
+
 inline float Pow(float Base, float Exponent) noexcept
 {
     return std::pow(Base, Exponent);

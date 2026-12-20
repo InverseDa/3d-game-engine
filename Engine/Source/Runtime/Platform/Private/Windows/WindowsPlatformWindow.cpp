@@ -1,8 +1,10 @@
 #include "Windows/WindowsPlatformWindow.h"
 
+#include "Containers/Array.h"
 #include "Containers/String.h"
 #include "Logger/Log.h"
 
+#include <commdlg.h>
 #include <hidusage.h>
 
 #include <cstddef>
@@ -115,14 +117,14 @@ void DestroyPlatformWindow(void*, FPlatformWindow* const Window) noexcept
 
 FWindowsPlatformWindow::FWindowsPlatformWindow(const FPlatformWindowDesc& Description) : Width(Description.Width), Height(Description.Height), bInputEnabled(Description.bEnableInput), bAutoCaptureRightButton(Description.bAutoCaptureRightButton)
 {
-    WNDCLASSEXA WindowClass = {};
-    WindowClass.cbSize = sizeof(WNDCLASSEXA);
+    WNDCLASSEXW WindowClass = {};
+    WindowClass.cbSize = sizeof(WNDCLASSEXW);
     WindowClass.style = CS_HREDRAW | CS_VREDRAW;
     WindowClass.lpfnWndProc = &FWindowsPlatformWindow::WndProc;
-    WindowClass.hInstance = GetModuleHandleA(nullptr);
+    WindowClass.hInstance = GetModuleHandleW(nullptr);
     WindowClass.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    WindowClass.lpszClassName = "LimitlessEngineWindowClass";
-    if (RegisterClassExA(&WindowClass) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+    WindowClass.lpszClassName = L"LimitlessEngineWindowClass";
+    if (RegisterClassExW(&WindowClass) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
     {
         return;
     }
@@ -134,7 +136,14 @@ FWindowsPlatformWindow::FWindowsPlatformWindow(const FPlatformWindowDesc& Descri
     }
 
     const LE::String Title(Description.Title);
-    Hwnd = CreateWindowExA(0, WindowClass.lpszClassName, Title.IsEmpty() ? "Limitless Engine" : Title.Data(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, WindowRect.right - WindowRect.left, WindowRect.bottom - WindowRect.top, nullptr, nullptr, WindowClass.hInstance, this);
+    Array<wchar_t> Caption;
+    const int Length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, Title.Data(), -1, nullptr, 0);
+    if (Length < 1 || !Caption.TryResize(static_cast<uint32>(Length)) ||
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, Title.Data(), -1, Caption.Data(), Length) != Length)
+    {
+        return;
+    }
+    Hwnd = CreateWindowExW(0, WindowClass.lpszClassName, Title.IsEmpty() ? L"Limitless Engine" : Caption.Data(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, WindowRect.right - WindowRect.left, WindowRect.bottom - WindowRect.top, nullptr, nullptr, WindowClass.hInstance, this);
     if (Hwnd == nullptr)
     {
         return;
@@ -168,7 +177,7 @@ FPlatformSurface FWindowsPlatformWindow::GetSurface() const noexcept
 void FWindowsPlatformWindow::PumpEvents(FPlatformEventQueue& OutEvents)
 {
     MSG Message;
-    while (PeekMessageA(&Message, nullptr, 0, 0, PM_REMOVE))
+    while (PeekMessageW(&Message, nullptr, 0, 0, PM_REMOVE))
     {
         if (Message.message == WM_QUIT)
         {
@@ -176,7 +185,7 @@ void FWindowsPlatformWindow::PumpEvents(FPlatformEventQueue& OutEvents)
             continue;
         }
         TranslateMessage(&Message);
-        DispatchMessageA(&Message);
+        DispatchMessageW(&Message);
     }
 
     DrainPendingEvents(OutEvents);
@@ -267,7 +276,19 @@ void FWindowsPlatformWindow::HandleChar(const WPARAM WParam)
     {
         return;
     }
-    const uint32 Codepoint = static_cast<uint32>(WParam);
+    uint32 Codepoint = static_cast<uint32>(WParam);
+    const uint32 High = PendingHighSurrogate;
+    PendingHighSurrogate = 0;
+    if (Codepoint >= 0xd800 && Codepoint <= 0xdbff)
+    {
+        PendingHighSurrogate = Codepoint;
+        return;
+    }
+    if (Codepoint >= 0xdc00 && Codepoint <= 0xdfff)
+    {
+        if (!High) return;
+        Codepoint = 0x10000 + ((High - 0xd800) << 10) + (Codepoint - 0xdc00);
+    }
     if (Codepoint < 0x20u || Codepoint == 0x7Fu)
     {
         return;
@@ -372,6 +393,7 @@ void FWindowsPlatformWindow::EndMouseCapture()
 
 void FWindowsPlatformWindow::CancelInput()
 {
+    PendingHighSurrogate = 0;
     if (!bInputEnabled)
     {
         return;
@@ -386,6 +408,67 @@ void FWindowsPlatformWindow::CancelInput()
     }
 }
 
+bool FWindowsPlatformWindow::CancelCloseRequest() noexcept
+{
+    if (!Hwnd || !bCloseRequested)
+    {
+        return false;
+    }
+    bCloseRequested = false;
+    if (bMinimized)
+    {
+        ShowWindow(Hwnd, SW_RESTORE);
+    }
+    return true;
+}
+
+bool FWindowsPlatformWindow::TryGetSystemFontDirectory(String& OutPath) const noexcept
+{
+    wchar_t Windows[MAX_PATH];
+    const auto Count = GetWindowsDirectoryW(Windows, MAX_PATH);
+    if (!Count || Count >= MAX_PATH) return false;
+    char Utf8[MAX_PATH * 4];
+    String Path;
+    if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, Windows, -1, Utf8, sizeof(Utf8), nullptr, nullptr) ||
+        !Path.TryAssign(Utf8) || !Path.TryAppend("/Fonts")) return false;
+    OutPath.Swap(Path);
+    return true;
+}
+
+EPlatformFileDialogResult FWindowsPlatformWindow::ChooseJsonFile(EPlatformFileDialog Mode, String& OutPath) noexcept
+{
+    Array<wchar_t> Buffer;
+    if (!Hwnd || !Buffer.TryResize(32768))
+    {
+        return EPlatformFileDialogResult::Failed;
+    }
+    Buffer[0] = L'\0';
+    const bool bSave = Mode == EPlatformFileDialog::Save;
+    OPENFILENAMEW Dialog{};
+    Dialog.lStructSize = sizeof(Dialog);
+    Dialog.hwndOwner = Hwnd;
+    Dialog.lpstrTitle = bSave ? L"Save Scene As" : L"Open Scene";
+    Dialog.lpstrFilter = L"Scene JSON (*.json)\0*.json\0";
+    Dialog.lpstrDefExt = L"json";
+    Dialog.lpstrFile = Buffer.Data();
+    Dialog.nMaxFile = static_cast<DWORD>(Buffer.Size());
+    Dialog.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY |
+                   (bSave ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
+    if (!(bSave ? GetSaveFileNameW(&Dialog) : GetOpenFileNameW(&Dialog)))
+    {
+        return CommDlgExtendedError() == 0 ? EPlatformFileDialogResult::Cancelled : EPlatformFileDialogResult::Failed;
+    }
+    const int Length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, Buffer.Data(), -1, nullptr, 0, nullptr, nullptr);
+    Array<char> Utf8;
+    if (Length < 2 || !Utf8.TryResize(static_cast<uint32>(Length)) ||
+        WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, Buffer.Data(), -1, Utf8.Data(), Length, nullptr, nullptr) != Length ||
+        !OutPath.TryAssign(Utf8.Data()))
+    {
+        return EPlatformFileDialogResult::Failed;
+    }
+    return EPlatformFileDialogResult::Selected;
+}
+
 void FWindowsPlatformWindow::RequestClose()
 {
     if (!bCloseRequested)
@@ -398,15 +481,15 @@ void FWindowsPlatformWindow::RequestClose()
 
 LRESULT CALLBACK FWindowsPlatformWindow::WndProc(const HWND WindowHandle, const UINT Message, const WPARAM WParam, const LPARAM LParam)
 {
-    FWindowsPlatformWindow* Window = reinterpret_cast<FWindowsPlatformWindow*>(GetWindowLongPtrA(WindowHandle, GWLP_USERDATA));
+    FWindowsPlatformWindow* Window = reinterpret_cast<FWindowsPlatformWindow*>(GetWindowLongPtrW(WindowHandle, GWLP_USERDATA));
     if (Message == WM_NCCREATE)
     {
-        CREATESTRUCTA* const Create = reinterpret_cast<CREATESTRUCTA*>(LParam);
+        CREATESTRUCTW* const Create = reinterpret_cast<CREATESTRUCTW*>(LParam);
         Window = static_cast<FWindowsPlatformWindow*>(Create->lpCreateParams);
         if (Window != nullptr)
         {
             Window->Hwnd = WindowHandle;
-            SetWindowLongPtrA(WindowHandle, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(Window));
+            SetWindowLongPtrW(WindowHandle, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(Window));
         }
     }
 
@@ -428,12 +511,12 @@ LRESULT CALLBACK FWindowsPlatformWindow::WndProc(const HWND WindowHandle, const 
         return 0;
 
     case WM_NCDESTROY:
-        SetWindowLongPtrA(WindowHandle, GWLP_USERDATA, 0);
+        SetWindowLongPtrW(WindowHandle, GWLP_USERDATA, 0);
         if (Window != nullptr && Window->Hwnd == WindowHandle)
         {
             Window->Hwnd = nullptr;
         }
-        return DefWindowProcA(WindowHandle, Message, WParam, LParam);
+        return DefWindowProcW(WindowHandle, Message, WParam, LParam);
 
     case WM_SIZE:
         if (Window != nullptr)
@@ -603,7 +686,7 @@ LRESULT CALLBACK FWindowsPlatformWindow::WndProc(const HWND WindowHandle, const 
     default:
         break;
     }
-    return DefWindowProcA(WindowHandle, Message, WParam, LParam);
+    return DefWindowProcW(WindowHandle, Message, WParam, LParam);
 }
 
 FPlatformWindowPtr CreatePlatformWindow(const FPlatformWindowDesc& Description)

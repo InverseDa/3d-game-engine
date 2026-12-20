@@ -285,3 +285,29 @@ uses that width's two's-complement bits. Numeric aliases are allowed and
 `FindValueByBits` returns the first value in declaration order. The signed and
 unsigned interpretation helpers reject the wrong signedness, non-canonical raw
 bits, and unknown underlying kinds.
+
+## Editor property provider
+
+Each editor session owns an immutable `FEditorInspector` registry. Its
+`EditorProperties` module describes the native transform, camera, directional
+light, sky atmosphere, sky light and material factors. The provider in
+`EditorPropertyMetadata.cpp` uses `TMemberReflectionThunks` with actual member
+pointers. This also covers the inherited camera type and math members outside
+the current generator grammar. Vector and quaternion are opaque reflected value
+types. Sky light modes are registered enum values. The provider unregisters
+before the session releases the registry.
+
+`Read` returns copied native values and descriptions borrowed for the lifetime
+of the inspector. Keep the entity UUID, owner type ID and property ID for later
+edits. Do not persist description pointers or UI labels. `Apply` and `Reset`
+resolve the entity again and change a copy through the registered setter, then
+call the session's validated component or render update. Ranges describe the
+control in display units. Camera FOV values are radians and rotations are
+quaternions at the API boundary. The history merges continuous samples by
+entity, component kind and property ID until `FinishEdit`.
+
+When exposing another member of a supported type, assign a new stable property
+UUID and a compatible control in the owning group. Preserve the UUID on rename.
+For a new value type, provide a type mapping, native value access and a control.
+Test rejection, undo, reset and round trip through the existing scene or asset
+path. Registering an editor field does not change serialization.

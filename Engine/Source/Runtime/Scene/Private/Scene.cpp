@@ -1,4 +1,5 @@
 #include "Scene/Scene.h"
+#include "Templates/Move.h"
 
 #include <algorithm>
 #include <new>
@@ -60,6 +61,7 @@ EResult AddMesh(FWorld& World, const FEntity Entity, const FSceneEntityRecord& R
         return Report(Diagnostic, EResult::AllocationFailed, Record.Id);
     }
     Component.SortKey = Record.Mesh.SortKey;
+    Component.MaterialOverrides = Record.Mesh.MaterialOverrides;
     if (const EResult Result = ResolveAsset(Resolver, Record.Mesh.Mesh, Resolver.ResolveMesh, Component.Mesh); Result != EResult::Success)
     {
         return Report(Diagnostic, Result, Record.Id, Record.Mesh.Mesh);
@@ -147,11 +149,12 @@ template <typename CreateEntityType> EResult RestoreHierarchy(const FSceneDocume
 
 } // namespace
 
-FScene::FScene(IAllocator& Allocator) noexcept : Identities(Allocator), World(Allocator)
+FScene::FScene(IAllocator& Allocator) noexcept : Identities(Allocator), Names(Allocator), World(Allocator)
 {
     if (World.IsValid())
     {
         static_cast<void>(World.AttachComponentStorage(Identities));
+        static_cast<void>(World.AttachComponentStorage(Names));
     }
 }
 
@@ -167,7 +170,7 @@ bool FScene::Create(UniquePtr<FScene>& OutScene, IAllocator& Allocator) noexcept
         Scene->~FScene();
         DeallocateArray(*static_cast<IAllocator*>(Context), Scene, 1);
     });
-    if (!Object->Identities.IsBound())
+    if (!Object->Identities.IsBound() || !Object->Names.IsBound())
     {
         return false;
     }
@@ -195,6 +198,35 @@ bool FScene::TryCreateEntityWithUniqueId(const FSceneEntityId Id, FEntity& OutEn
     }
     OutEntity = Candidate;
     return true;
+}
+
+StringView FScene::GetEntityName(FEntity Entity) const noexcept
+{
+    const auto* Name = World.GetComponent(Names, Entity);
+    return Name ? Name->View() : StringView{};
+}
+
+bool FScene::TrySetEntityName(FEntity Entity, StringView Name) noexcept
+{
+    if (World.GetTickState() != EWorldTickState::Idle || !World.GetComponent(Identities, Entity))
+    {
+        return false;
+    }
+    auto* Current = World.GetComponent(Names, Entity);
+    if (Name.IsEmpty())
+    {
+        return !Current || World.RemoveComponent(Names, Entity) == EComponentRemoveResult::Removed;
+    }
+    if (!IsValidSceneEntityName(Name))
+    {
+        return false;
+    }
+    if (Current)
+    {
+        return Current->TryAssign(Name);
+    }
+    String Value(Names.GetAllocator());
+    return Value.TryAssign(Name) && World.TryAddComponent(Names, Entity, Move(Value)) == EComponentMutationResult::Added;
 }
 
 bool FScene::TryFindEntity(const FSceneEntityId Id, FEntity& OutEntity) const noexcept
@@ -249,6 +281,10 @@ ESceneOperationResult RestoreScene(const FSceneDocument& Document, const FSceneA
     for (const FRestoreEntity& Item : Entities)
     {
         const FSceneEntityRecord& Record = *Item.Record;
+        if (!Record.Name.IsEmpty() && !Candidate->TrySetEntityName(Item.Entity, Record.Name.View()))
+        {
+            return Report(Diagnostic, EResult::AllocationFailed);
+        }
         if (Record.bHasMesh)
         {
             const EResult Result = AddMesh(World, Item.Entity, Record, Assets, Allocator, Diagnostic);
@@ -409,6 +445,10 @@ ESceneOperationResult CaptureScene(const FScene& Scene, const FAssetRegistry& Re
         const FEntity Entity = Entities[Index];
         FSceneEntityRecord Record(Allocator);
         Record.Id = Ids[Index];
+        if (!Record.Name.TryAssign(Scene.GetEntityName(Entity)))
+        {
+            return Report(Diagnostic, EResult::AllocationFailed);
+        }
         Record.bHasTransform = World.TryGetLocalTransform(Entity, Record.Transform);
         if (Record.bHasTransform)
         {
@@ -435,6 +475,7 @@ ESceneOperationResult CaptureScene(const FScene& Scene, const FAssetRegistry& Re
                 return Report(Diagnostic, EResult::AllocationFailed, Record.Id);
             }
             Record.Mesh.SortKey = Mesh->SortKey;
+            Record.Mesh.MaterialOverrides = Mesh->MaterialOverrides;
         }
         const auto* const Camera = World.GetComponent(*World.GetCameraComponents(), Entity);
         if (Camera != nullptr)

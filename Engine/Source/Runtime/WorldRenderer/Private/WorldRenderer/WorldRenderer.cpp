@@ -535,7 +535,7 @@ EWorldRenderSnapshotBuildResult FWorldRenderer::BuildSnapshot(const FWorld& Worl
         {
             return Fail(EWorldRenderSnapshotBuildResult::MaterialResolveFailed, Index, PrimitiveId, MaterialResult);
         }
-        if (ResolvedMaterial == nullptr || ResolvedMaterial->PassMask == ERenderMeshPassMask::None || !ResolvedMaterial->HasConsistentTextureBinding() || !IsFiniteNonNegativeRgb(ResolvedMaterial->BaseColor))
+        if (!Component.MaterialOverrides.IsValid() || ResolvedMaterial == nullptr || ResolvedMaterial->PassMask == ERenderMeshPassMask::None || !ResolvedMaterial->HasConsistentTextureBinding() || !IsFiniteNonNegativeRgb(ResolvedMaterial->BaseColor))
         {
             return Fail(EWorldRenderSnapshotBuildResult::InvalidMaterialPayload, Index, PrimitiveId);
         }
@@ -606,6 +606,8 @@ EWorldRenderSnapshotBuildResult FWorldRenderer::BuildSnapshot(const FWorld& Worl
         Proxy.NormalToWorld = NormalToWorld;
         Proxy.Mesh = ResolvedMesh;
         Proxy.Material = ResolvedMaterial;
+        Proxy.MaterialHandle = Component.Material;
+        Proxy.MaterialOverrides = Component.MaterialOverrides;
         Proxy.SortKey = Component.SortKey;
         Proxy.MaterialAssetId = MaterialAssetId;
         ++Report.VisibleMeshCount;

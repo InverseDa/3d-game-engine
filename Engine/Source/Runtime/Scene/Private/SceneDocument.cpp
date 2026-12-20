@@ -34,6 +34,7 @@ constexpr StringView EntityKeys[] = {
     {"directionalLight", 16},
     {"skyAtmosphere", 13},
     {"skyLight", 8},
+    {"name", 4},
 };
 constexpr StringView TransformKeys[] = {
     {"translation", 11},
@@ -45,6 +46,15 @@ constexpr StringView MeshKeys[] = {
     {"material", 8},
     {"debugName", 9},
     {"sortKey", 7},
+    {"materialOverrides", 17},
+};
+constexpr StringView OverrideKeys[] = {
+    {"baseColor", 9},
+    {"metallic", 8},
+    {"roughness", 9},
+    {"normalScale", 11},
+    {"occlusionStrength", 17},
+    {"emissive", 8},
 };
 constexpr StringView CameraKeys[] = {
     {"debugName", 9},
@@ -83,6 +93,9 @@ constexpr StringView DocumentKeys[] = {
 };
 constexpr uint32 LegacySceneDocumentVersion = 1;
 constexpr uint32 DirectionalLightSceneDocumentVersion = 2;
+constexpr uint32 SkySceneDocumentVersion = 3;
+constexpr uint32 NamedSceneDocumentVersion = 4;
+constexpr uint32 MaterialSceneDocumentVersion = 5;
 constexpr std::size_t MaxNumberBytes = 128;
 
 bool IsDigit(const char Byte) noexcept
@@ -389,6 +402,7 @@ private:
     FSceneEntityId RecoverEntityId(std::size_t EntityOffset) noexcept;
     bool SkipEntityFieldValue() noexcept;
     bool ReadTransform(FTransform& Out) noexcept;
+    bool ReadOverrides(FMaterialOverrides& Out) noexcept;
     bool ReadMesh(FSceneMeshRecord& Out) noexcept;
     bool ReadCamera(FSceneCameraRecord& Out) noexcept;
     bool ReadDirectionalLight(FSceneDirectionalLightRecord& Out, uint32& Seen) noexcept;
@@ -859,6 +873,52 @@ bool FSceneReader::ReadTransform(FTransform& Out) noexcept
     return Error == EResult::Success && RequireFields(TransformKeys, Seen, 0b111);
 }
 
+bool FSceneReader::ReadOverrides(FMaterialOverrides& Out) noexcept
+{
+    if (!Require('{')) return false;
+    uint32 Seen = 0;
+    bool HasField = true;
+    StringView::SizeType Slot = 0;
+    while (ReadObjectField(OverrideKeys, Seen, HasField, Slot) && HasField)
+    {
+        auto& V = Out.Values;
+        switch (Slot)
+        {
+        case 0:
+            if (!ReadVector(V.BaseColor.Values)) return false;
+            Out.Mask |= FMaterialOverrides::BaseColor;
+            break;
+        case 1:
+            if (!ReadFloat(V.MetallicFactor)) return false;
+            Out.Mask |= FMaterialOverrides::MetallicFactor;
+            break;
+        case 2:
+            if (!ReadFloat(V.RoughnessFactor)) return false;
+            Out.Mask |= FMaterialOverrides::RoughnessFactor;
+            break;
+        case 3:
+            if (!ReadFloat(V.NormalScale)) return false;
+            Out.Mask |= FMaterialOverrides::NormalScale;
+            break;
+        case 4:
+            if (!ReadFloat(V.OcclusionStrength)) return false;
+            Out.Mask |= FMaterialOverrides::OcclusionStrength;
+            break;
+        case 5:
+            if (!ReadVector(V.EmissiveFactor.Values)) return false;
+            Out.Mask |= FMaterialOverrides::EmissiveFactor;
+            break;
+        }
+    }
+    if (Error != EResult::Success) return false;
+    if (Out.IsEmpty())
+    {
+        Field = MeshKeys[4];
+        return Fail(EResult::InvalidValue, Offset - 1);
+    }
+    return true;
+}
+
 bool FSceneReader::ReadMesh(FSceneMeshRecord& Out) noexcept
 {
     if (!Require('{'))
@@ -882,6 +942,7 @@ bool FSceneReader::ReadMesh(FSceneMeshRecord& Out) noexcept
         {
             return false;
         }
+        if (Slot == 4 && !ReadOverrides(Out.MaterialOverrides)) return false;
         if (Slot == 3 && !ReadSortKey(Out.SortKey))
         {
             return false;
@@ -1135,6 +1196,16 @@ bool FSceneReader::ReadEntity(FSceneEntityRecord& Entity) noexcept
             SkyLightEnd = Offset;
             Entity.bHasSkyLight = true;
             break;
+        case 8:
+            if (!ReadString(Entity.Name, MaxSceneNameBytes))
+            {
+                return false;
+            }
+            if (Entity.Name.IsEmpty())
+            {
+                return Fail(EResult::InvalidValue, Offset);
+            }
+            break;
         }
     }
     if (Error != EResult::Success || !RequireFields(EntityKeys, Seen, 1))
@@ -1309,7 +1380,7 @@ EResult FSceneReader::Read(FSceneDocument& Candidate, Array<FEntitySourceLocatio
             {
                 return Error;
             }
-            if (Version != LegacySceneDocumentVersion && Version != DirectionalLightSceneDocumentVersion && Version != SceneDocumentVersion)
+            if (Version < LegacySceneDocumentVersion || Version > SceneDocumentVersion)
             {
                 Fail(EResult::UnsupportedVersion, At);
                 return Error;
@@ -1373,6 +1444,17 @@ FValidationResult Validate(const FSceneDocument& Document, IAllocator& Allocator
         {
             return {EResult::InvalidValue, &EntityKeys[0], Index};
         }
+        if (!Entity.Name.IsEmpty())
+        {
+            if (Version < NamedSceneDocumentVersion)
+            {
+                return {EResult::UnknownField, &EntityKeys[8], Index};
+            }
+            if (!IsValidSceneEntityName(Entity.Name.View()))
+            {
+                return {Entity.Name.Size() > MaxSceneNameBytes ? EResult::LimitExceeded : EResult::InvalidValue, &EntityKeys[8], Index};
+            }
+        }
         const auto Insert = Indices.TryInsert(Entity.Id, Index);
         if (Insert == EHashInsertResult::AlreadyExists)
         {
@@ -1399,6 +1481,10 @@ FValidationResult Validate(const FSceneDocument& Document, IAllocator& Allocator
         }
         if (Entity.bHasMesh)
         {
+            const auto& Overrides = Entity.Mesh.MaterialOverrides;
+            if (!Overrides.IsEmpty() && Version < MaterialSceneDocumentVersion)
+                return {EResult::UnknownField, &MeshKeys[4], Index};
+            if (!Overrides.IsValid()) return {EResult::InvalidValue, &MeshKeys[4], Index};
             if (!Entity.Mesh.Mesh.IsValid())
             {
                 return {EResult::InvalidValue, &MeshKeys[0], Index};
@@ -1470,7 +1556,7 @@ FValidationResult Validate(const FSceneDocument& Document, IAllocator& Allocator
         }
         if (Entity.bHasSkyAtmosphere)
         {
-            if (Version < SceneDocumentVersion)
+            if (Version < SkySceneDocumentVersion)
             {
                 return {EResult::UnknownField, &EntityKeys[6], Index};
             }
@@ -1507,7 +1593,7 @@ FValidationResult Validate(const FSceneDocument& Document, IAllocator& Allocator
         }
         if (Entity.bHasSkyLight)
         {
-            if (Version < SceneDocumentVersion)
+            if (Version < SkySceneDocumentVersion)
             {
                 return {EResult::UnknownField, &EntityKeys[7], Index};
             }
@@ -1596,6 +1682,7 @@ private:
     template <typename Integer> bool WriteInteger(Integer Value) noexcept;
     bool WriteVector(Span<const float> Values) noexcept;
     bool WriteTransform(const FTransform& Value) noexcept;
+    bool WriteOverrides(const FMaterialOverrides& Value) noexcept;
     bool WriteMesh(const FSceneMeshRecord& Value) noexcept;
     bool WriteCamera(const FSceneCameraRecord& Value) noexcept;
     bool WriteDirectionalLight(const FSceneDirectionalLightRecord& Value) noexcept;
@@ -1729,9 +1816,33 @@ bool FSceneWriter::WriteTransform(const FTransform& Value) noexcept
     return Append(",\n      \"transform\": {\n        \"translation\": ") && WriteVector(Value.Translation.Values) && Append(",\n        \"rotation\": ") && WriteVector(Rotation) && Append(",\n        \"scale\": ") && WriteVector(Value.Scale.Values) && Append("\n      }");
 }
 
+bool FSceneWriter::WriteOverrides(const FMaterialOverrides& Value) noexcept
+{
+    if (Value.IsEmpty()) return true;
+    if (!Append(",\n        \"materialOverrides\": {")) return false;
+    bool First = true;
+    const auto Key = [&](StringView Name) {
+        if (!First && !Append(", ")) return false;
+        First = false;
+        return WriteString(Name) && Append(": ");
+    };
+    const auto& V = Value.Values;
+    if ((Value.Mask & FMaterialOverrides::BaseColor) && (!Key(OverrideKeys[0]) || !WriteVector(V.BaseColor.Values))) return false;
+    if ((Value.Mask & FMaterialOverrides::MetallicFactor) && (!Key(OverrideKeys[1]) || !WriteFloat(V.MetallicFactor))) return false;
+    if ((Value.Mask & FMaterialOverrides::RoughnessFactor) && (!Key(OverrideKeys[2]) || !WriteFloat(V.RoughnessFactor))) return false;
+    if ((Value.Mask & FMaterialOverrides::NormalScale) && (!Key(OverrideKeys[3]) || !WriteFloat(V.NormalScale))) return false;
+    if ((Value.Mask & FMaterialOverrides::OcclusionStrength) && (!Key(OverrideKeys[4]) || !WriteFloat(V.OcclusionStrength))) return false;
+    if ((Value.Mask & FMaterialOverrides::EmissiveFactor) && (!Key(OverrideKeys[5]) || !WriteVector(V.EmissiveFactor.Values))) return false;
+    return Append("}");
+}
+
 bool FSceneWriter::WriteMesh(const FSceneMeshRecord& Value) noexcept
 {
-    return Append(",\n      \"mesh\": {\n        \"mesh\": ") && WriteId(Value.Mesh.GetUuid()) && Append(",\n        \"material\": ") && WriteId(Value.Material.GetUuid()) && Append(",\n        \"debugName\": ") && WriteString(Value.DebugName.View()) && Append(",\n        \"sortKey\": \"") && WriteInteger(Value.SortKey) && Append("\"\n      }");
+    return Append(",\n      \"mesh\": {\n        \"mesh\": ") && WriteId(Value.Mesh.GetUuid()) &&
+           Append(",\n        \"material\": ") && WriteId(Value.Material.GetUuid()) &&
+           Append(",\n        \"debugName\": ") && WriteString(Value.DebugName.View()) &&
+           Append(",\n        \"sortKey\": \"") && WriteInteger(Value.SortKey) && Append("\"") &&
+           WriteOverrides(Value.MaterialOverrides) && Append("\n      }");
 }
 
 bool FSceneWriter::WriteCamera(const FSceneCameraRecord& Value) noexcept
@@ -1768,7 +1879,9 @@ bool FSceneWriter::WriteSkyLight(const FSceneSkyLightRecord& Value) noexcept
 
 bool FSceneWriter::WriteEntity(const FSceneEntityRecord& Entity) noexcept
 {
-    return Append("    {\n      \"id\": ") && WriteId(Entity.Id.GetUuid()) && (!Entity.Parent.IsValid() || (Append(",\n      \"parent\": ") && WriteId(Entity.Parent.GetUuid()))) && (!Entity.bHasTransform || WriteTransform(Entity.Transform)) && (!Entity.bHasMesh || WriteMesh(Entity.Mesh)) && (!Entity.bHasCamera || WriteCamera(Entity.Camera)) && (!Entity.bHasDirectionalLight || WriteDirectionalLight(Entity.DirectionalLight)) && (!Entity.bHasSkyAtmosphere || WriteSkyAtmosphere(Entity.SkyAtmosphere)) && (!Entity.bHasSkyLight || WriteSkyLight(Entity.SkyLight)) && Append("\n    }");
+    return Append("    {\n      \"id\": ") && WriteId(Entity.Id.GetUuid()) &&
+           (Entity.Name.IsEmpty() || (Append(",\n      \"name\": ") && WriteString(Entity.Name.View()))) &&
+           (!Entity.Parent.IsValid() || (Append(",\n      \"parent\": ") && WriteId(Entity.Parent.GetUuid()))) && (!Entity.bHasTransform || WriteTransform(Entity.Transform)) && (!Entity.bHasMesh || WriteMesh(Entity.Mesh)) && (!Entity.bHasCamera || WriteCamera(Entity.Camera)) && (!Entity.bHasDirectionalLight || WriteDirectionalLight(Entity.DirectionalLight)) && (!Entity.bHasSkyAtmosphere || WriteSkyAtmosphere(Entity.SkyAtmosphere)) && (!Entity.bHasSkyLight || WriteSkyLight(Entity.SkyLight)) && Append("\n    }");
 }
 
 EResult FSceneWriter::Write(const Span<const FSceneEntityRecord* const> Entities, const uint32 Version) noexcept
@@ -1793,6 +1906,23 @@ EResult FSceneWriter::Write(const Span<const FSceneEntityRecord* const> Entities
 }
 
 } // namespace
+
+bool IsValidSceneEntityName(StringView Name) noexcept
+{
+    if (Name.IsEmpty() || Name.Size() > MaxSceneNameBytes || !IsValidName(Name))
+    {
+        return false;
+    }
+    for (StringView::SizeType Index = 0; Index < Name.Size(); ++Index)
+    {
+        const char Byte = Name[Index];
+        if (static_cast<uint8>(Byte) < 32 || Byte == 127)
+        {
+            return false;
+        }
+    }
+    return true;
+}
 
 ESceneDocumentResult DecodeSceneDocument(const StringView Source, FSceneDocument& Out, FSceneDocumentDiagnostic* Diagnostic) noexcept
 {
@@ -1850,9 +1980,17 @@ ESceneDocumentResult EncodeSceneDocument(const FSceneDocument& Document, String&
         {
             return Report(Diagnostic, EResult::AllocationFailed);
         }
-        if (Entity.bHasSkyAtmosphere || Entity.bHasSkyLight)
+        if (Entity.bHasMesh && !Entity.Mesh.MaterialOverrides.IsEmpty())
         {
-            Version = SceneDocumentVersion;
+            Version = MaterialSceneDocumentVersion;
+        }
+        else if (!Entity.Name.IsEmpty() && Version < NamedSceneDocumentVersion)
+        {
+            Version = NamedSceneDocumentVersion;
+        }
+        else if ((Entity.bHasSkyAtmosphere || Entity.bHasSkyLight) && Version < SkySceneDocumentVersion)
+        {
+            Version = SkySceneDocumentVersion;
         }
         else if (Entity.bHasDirectionalLight && Version < DirectionalLightSceneDocumentVersion)
         {

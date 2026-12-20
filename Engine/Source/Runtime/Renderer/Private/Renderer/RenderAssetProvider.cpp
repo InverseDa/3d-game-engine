@@ -908,7 +908,6 @@ FMaterialAsset* FRenderAssetProvider::CreateMaterial(void* Context, const FMater
     Material->PBRFactors.NormalScale = Data.NormalScale;
     Material->PBRFactors.OcclusionStrength = Data.OcclusionStrength;
     Material->PBRFactors.EmissiveFactor = Data.EmissiveFactor;
-    Material->DefaultPBRFactors = Material->PBRFactors;
     Material->bHasNormalTexture = Data.NormalTexture.IsValid();
     Material->MaterialUniformBuffer = Material->OwnedUniformBuffer.Get();
     Material->BaseColorTexture = SlotResources[0]->Image.Get();
@@ -956,21 +955,7 @@ bool FRenderAssetProvider::UpdateMaterialPBRFactors(FMaterialAsset& Material, co
     {
         return false;
     }
-    for (std::size_t Index = 0; Index < 3; ++Index)
-    {
-        if (!Math::IsFinite(Factors.BaseColor.Values[Index]) || Factors.BaseColor.Values[Index] < 0.0f ||
-            !Math::IsFinite(Factors.EmissiveFactor.Values[Index]) || Factors.EmissiveFactor.Values[Index] < 0.0f)
-        {
-            return false;
-        }
-    }
-    if (!Math::IsFinite(Factors.MetallicFactor) || Factors.MetallicFactor < 0.0f || Factors.MetallicFactor > 1.0f ||
-        !Math::IsFinite(Factors.RoughnessFactor) || Factors.RoughnessFactor < 0.0f || Factors.RoughnessFactor > 1.0f ||
-        !Math::IsFinite(Factors.NormalScale) || Factors.NormalScale < 0.0f ||
-        !Math::IsFinite(Factors.OcclusionStrength) || Factors.OcclusionStrength < 0.0f || Factors.OcclusionStrength > 1.0f)
-    {
-        return false;
-    }
+    if (!Factors.IsValid()) return false;
     void* const Mapping = Material.MaterialUniformBuffer->Map(0, sizeof(FMaterialUniforms));
     if (Mapping == nullptr)
     {

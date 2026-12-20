@@ -219,6 +219,18 @@ bool FEditorViewportInteraction::TryBuildViewportRay(const FEditorViewportCamera
     return true;
 }
 
+bool FEditorViewportInteraction::TryPlacementPoint(const FEditorViewportCameraState& Camera, float X, float Y, Math::Vector3f& OutPosition) noexcept
+{
+    FEditorRay Ray;
+    if (X < 0 || Y < 0 || X >= Camera.ViewportWidth || Y >= Camera.ViewportHeight || !TryBuildViewportRay(Camera, X, Y, Ray)) return false;
+    // Avoid placing at the eye or very far away when looking along the ground plane.
+    const float Distance = Math::Abs(Ray.Direction[1]) > 1e-5f ? -Ray.Origin[1] / Ray.Direction[1] : 0.0f;
+    const bool bOnGround = Distance >= 0.1f && Distance <= 1000.0f;
+    OutPosition = Ray.Origin + Ray.Direction * (bOnGround ? Distance : 5.0f);
+    if (bOnGround) OutPosition[1] = 0.0f;
+    return Math::IsFinite(OutPosition[0]) && Math::IsFinite(OutPosition[1]) && Math::IsFinite(OutPosition[2]);
+}
+
 bool FEditorViewportInteraction::TryProjectWorldPoint(const FEditorViewportCameraState& Camera, const Math::Vector3f& WorldPoint,
                                                       Math::Vector2f& OutPixel) noexcept
 {

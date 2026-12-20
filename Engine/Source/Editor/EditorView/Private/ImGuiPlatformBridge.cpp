@@ -115,10 +115,11 @@ int TranslateMouseButton(EPlatformMouseButton Button) noexcept
 
 void FImGuiPlatformBridge::BeginFrame(uint32 DisplayWidth, uint32 DisplayHeight, double DeltaSeconds) noexcept
 {
-    bLeftMousePressed = false;
-    bLeftMouseReleased = false;
     bRightMousePressed = false;
     bRightMouseReleased = false;
+    bCtrlNPressed = false;
+    bCtrlOPressed = false;
+    bCtrlShiftSPressed = false;
     bCtrlSPressed = false;
     bCtrlZPressed = false;
     bCtrlYPressed = false;
@@ -147,45 +148,23 @@ void FImGuiPlatformBridge::ProcessEvent(FPlatformWindowId WindowId, const FPlatf
     switch (Event.Type)
     {
     case EPlatformEventType::MousePosition:
-        MouseX = static_cast<float>(Event.MouseX);
-        MouseY = static_cast<float>(Event.MouseY);
-        IO.AddMousePosEvent(MouseX, MouseY);
+        IO.AddMousePosEvent(static_cast<float>(Event.MouseX), static_cast<float>(Event.MouseY));
         break;
     case EPlatformEventType::MouseButtonPressed:
-    {
-        const int Button = TranslateMouseButton(Event.MouseButton);
-        if (Button >= 0)
-        {
-            IO.AddMouseButtonEvent(Button, true);
-        }
-        if (Event.MouseButton == EPlatformMouseButton::Left)
-        {
-            bLeftMouseDown = true;
-            bLeftMousePressed = true;
-        }
-        else if (Event.MouseButton == EPlatformMouseButton::Right)
-        {
-            bRightMouseDown = true;
-            bRightMousePressed = true;
-        }
-        break;
-    }
     case EPlatformEventType::MouseButtonReleased:
     {
+        const bool bPressed = Event.Type == EPlatformEventType::MouseButtonPressed;
         const int Button = TranslateMouseButton(Event.MouseButton);
         if (Button >= 0)
         {
-            IO.AddMouseButtonEvent(Button, false);
+            IO.AddMousePosEvent(static_cast<float>(Event.MouseX), static_cast<float>(Event.MouseY));
+            IO.AddMouseButtonEvent(Button, bPressed);
         }
-        if (Event.MouseButton == EPlatformMouseButton::Left)
+        if (Event.MouseButton == EPlatformMouseButton::Right)
         {
-            bLeftMouseDown = false;
-            bLeftMouseReleased = true;
-        }
-        else if (Event.MouseButton == EPlatformMouseButton::Right)
-        {
-            bRightMouseDown = false;
-            bRightMouseReleased = true;
+            bRightMouseDown = bPressed;
+            bRightMousePressed |= bPressed;
+            bRightMouseReleased |= !bPressed;
         }
         break;
     }
@@ -220,9 +199,18 @@ void FImGuiPlatformBridge::ProcessEvent(FPlatformWindowId WindowId, const FPlatf
         {
             if (bLeftCtrlDown || bRightCtrlDown)
             {
-                if (Event.Key == EPlatformKey::S)
+                if (Event.Key == EPlatformKey::N && !IsShiftDown())
                 {
-                    bCtrlSPressed = true;
+                    bCtrlNPressed = true;
+                }
+                else if (Event.Key == EPlatformKey::O && !IsShiftDown())
+                {
+                    bCtrlOPressed = true;
+                }
+                else if (Event.Key == EPlatformKey::S)
+                {
+                    if (IsShiftDown()) bCtrlShiftSPressed = true;
+                    else bCtrlSPressed = true;
                 }
                 else if (Event.Key == EPlatformKey::Z)
                 {
@@ -270,10 +258,6 @@ void FImGuiPlatformBridge::ProcessEvent(FPlatformWindowId WindowId, const FPlatf
 void FImGuiPlatformBridge::ResetModifiersAndButtons() noexcept
 {
     ImGuiIO& IO = ImGui::GetIO();
-    if (bLeftMouseDown)
-    {
-        bLeftMouseReleased = true;
-    }
     if (bRightMouseDown)
     {
         bRightMouseReleased = true;
@@ -284,7 +268,6 @@ void FImGuiPlatformBridge::ResetModifiersAndButtons() noexcept
     bRightShiftDown = false;
     bLeftAltDown = false;
     bRightAltDown = false;
-    bLeftMouseDown = false;
     bRightMouseDown = false;
     IO.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
     IO.AddMouseButtonEvent(ImGuiMouseButton_Right, false);

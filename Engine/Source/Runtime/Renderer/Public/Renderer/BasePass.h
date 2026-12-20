@@ -36,6 +36,14 @@ struct FBasePassResources
     FRHITextureView* SceneDepthView = nullptr;
     FRHIPipeline_Graphics* Pipeline = nullptr;
     FBasePassViewBinding View;
+    // Empty for unmodified scenes, otherwise indexed exactly like FRenderScene::Meshes.
+    Span<const FMaterialAsset* const> Materials;
+
+    const FMaterialAsset* ResolveMaterial(const FRenderMeshProxy& Primitive, Array<FRenderMeshProxy>::SizeType Index) const noexcept
+    {
+        if (Materials.IsEmpty()) return Primitive.MaterialOverrides.IsEmpty() ? Primitive.Material : nullptr;
+        return Materials[Index];
+    }
 };
 
 struct FDirectionalShadowFrame
